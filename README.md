@@ -27,7 +27,7 @@
 
 > **anticline** *(noun)*: an arch of stratified rock in which the layers bend downward in opposite directions from the crest. *(Merriam-Webster)*
 
-I wanted smooth, curved tops on the printers I already own, without a 5-axis machine or a special hotend. So Anticline bends the layers instead.
+I've long wanted to print smooth, non-planar features on the printers I already own, without a 5-axis machine or a lot of post-processing. The open-source options I found didn't cover the blending modes I was looking for. So one cold December weekend, home sick with a high fever, I started Anticline with Claude: I brought the ideas, the decisions and the test prints, and Claude wrote most of the code. The first working version came together over that weekend.
 
 Ordinary slicers cut a part into flat layers, so every gentle slope and curved top comes out as a staircase. Anticline lets the layers **bend**: you pick any surface, such as a sloped roof, a dome, or even a wave through the middle of a part, and the layers blend smoothly from flat into that shape and back out again. The surface prints as one continuous skin, on a normal 3-axis FDM printer.
 
@@ -72,7 +72,7 @@ Anchors can also blend straight into the next anchor above them. See [ADR-0010](
 
 ## Status
 
-**Beta (0.1.0b1).** Anticline prints real parts, but expect some minor bugs. Check every preview before you send it to a printer, and report quality issues (with pictures please!) if you run into any.
+**Beta (0.1.0b1).** Anticline prints real parts, but expect some bugs. Check every preview before you send it to a printer, and report quality issues (with pictures please!) if you run into any.
 
 | Printer | Status |
 |---|---|
@@ -130,7 +130,7 @@ uv run ruff check . ; uv run mypy
 
 ## Prior art and thanks
 
-Anticline builds on published work by others: the non-planar slicing research of CurviSlicer, QuickCurve and Ahlers' non-planar Slic3r, and the wave overhang method of Andersons, Sanchez and Vaneker (University of Twente, 2026). Its brim follows OrcaSlicer's design, and the tree-support work studied OrcaSlicer's and Bambu Studio's. Anticline's code is its own. Anything borrowed is logged in [THIRD_PARTY.md](THIRD_PARTY.md), and the research notes are in [docs/research/](docs/research/).
+Anticline builds on published work by others: the non-planar slicing research of CurviSlicer, QuickCurve and Ahlers' non-planar Slic3r, and the wave overhang method of Andersons, Sanchez and Vaneker (University of Twente, 2026). Its brim follows OrcaSlicer's design, and the tree-support work studied OrcaSlicer's and Bambu Studio's. Anticline's code is its own. Anything borrowed is logged in [THIRD_PARTY.md](THIRD_PARTY.md), and the research notes are in [docs/research/](docs/research/). Also, thanks to Anthropic for such a lovely project partner. 
 
 ## Licence
 
