@@ -169,9 +169,21 @@ def size_blend(
         lowest = max(t_hi - count * h, first_layer)
         highest = min(t_lo - count * t_min, t_hi - max(min_height, 0.0))
         if highest < first_layer - EPS_MM:
+            # Say why (owner, 2026-12-19: a Benchy rim asked for "374 layers" with no
+            # reason given): the count comes from how much the anchor's height varies.
+            fit = max(0, math.floor((t_lo - first_layer) / t_min + EPS_MM))
+            if span <= 2 * (h - t_min):  # (nearly) level: the anchor is simply too low
+                raise BlendError(
+                    f"the anchor is too close to the bed: blending to it needs at least "
+                    f"{count} layers between {first_layer:.2f} mm and {t_lo:.2f} mm"
+                )
             raise BlendError(
-                f"the anchor is too close to the bed: blending to it needs at least "
-                f"{count} layers between {first_layer:.2f} mm and {t_lo:.2f} mm"
+                f"the anchor is too close to the bed for how much its height varies: it "
+                f"runs from {t_lo:.2f} to {t_hi:.2f} mm across the part, and one layer can "
+                f"differ by at most {h - t_min:.2f} mm from side to side ({t_min:.2f} to "
+                f"{h:.2f} mm thick), so blending up to it from flat needs at least {count} "
+                f"layers, but only {fit} fit below its lowest point. Try an anchor that "
+                f"varies less in height, or one higher up"
             )
         j = max(0, math.ceil((lowest - first_layer) / h - EPS_MM))
         z0 = first_layer + j * h

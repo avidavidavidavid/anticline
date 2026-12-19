@@ -41,6 +41,7 @@ from anticline.model.anchors import steep_anchor_mask
 from anticline.model.body import Body
 from anticline.toolpath.flow import move_flows, move_heights
 from anticline.toolpath.ir import Feature, Toolpath
+from anticline.ui.confetti import ConfettiBurst
 from anticline.ui.theme import TOKENS, Tokens
 
 CAMERA_AZIMUTH_DEG: Final = -22.0
@@ -912,6 +913,10 @@ class Viewport:
 
         self._overlay_scene: Any = gfx.Scene()
         self._overlay_camera: Any = gfx.ScreenCoordsCamera()
+        # The first-non-planar-slice confetti (ui.confetti), while a burst runs.
+        self._confetti: ConfettiBurst | None = None
+        self._confetti_points: Any = None
+        self._confetti_t0 = 0.0
         self._readout: Any = gfx.Text(
             text=f"{gpu_label} · -- fps · -- ms",
             font_size=11,
@@ -1436,6 +1441,40 @@ class Viewport:
         self._estimate.visible = self._estimate_box.visible = visible
         self._estimate_edge.visible = visible
 
+    def celebrate(self) -> None:
+        """Rain confetti over the view for a moment (first non-planar slice, owner 2026-12-19).
+
+        Context:
+            Drawn in the screen-space overlay like the estimate box (ADR-0003); the
+            motion is ``ui.confetti.ConfettiBurst``. A second call restarts the burst.
+        """
+        width, height = self._canvas.get_logical_size()
+        burst = ConfettiBurst.make(max(float(width), 1.0), max(float(height), 1.0))
+        if self._confetti_points is not None:
+            self._overlay_scene.remove(self._confetti_points)
+        self._confetti_points = gfx.Points(
+            gfx.Geometry(positions=burst.positions(0.0), colors=burst.colors(0.0)),
+            gfx.PointsMaterial(size=7, color_mode="vertex", depth_test=False),
+            render_order=3,
+        )
+        self._overlay_scene.add(self._confetti_points)
+        self._confetti, self._confetti_t0 = burst, time.perf_counter()
+
+    def _step_confetti(self, now: float) -> None:
+        """Move the running burst to ``now``, or remove it once it is over."""
+        burst, points = self._confetti, self._confetti_points
+        if burst is None or points is None:
+            return
+        t = now - self._confetti_t0
+        if burst.done(t):
+            self._overlay_scene.remove(points)
+            self._confetti = self._confetti_points = None
+            return
+        points.geometry.positions.data[:] = burst.positions(t)
+        points.geometry.positions.update_full()
+        points.geometry.colors.data[:] = burst.colors(t)
+        points.geometry.colors.update_full()
+
     def set_estimate_top(self, top_px: float) -> None:
         """Keep the estimate box at least ``top_px`` below the viewport's top edge.
 
@@ -1637,4 +1676,6 @@ class Viewport:
         self._renderer.render(
             self._cube_scene, self._cube_camera, rect=self.cube_rect(), flush=False
         )
+        if self._confetti is not None:
+            self._step_confetti(now)
         self._renderer.render(self._overlay_scene, self._overlay_camera, flush=True)

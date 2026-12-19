@@ -396,3 +396,13 @@ def test_size_above_force_fade_raises_when_the_top_is_too_close() -> None:
             part_top=6.5,
             force_fade=True,
         )
+
+
+def test_too_close_message_explains_the_height_range() -> None:
+    """The refusal says how much the anchor varies and how many layers fit (Benchy rim)."""
+    with pytest.raises(BlendError) as info:
+        size_blend(10.36, 40.28, layer_height=0.2, min_layer=0.12, first_layer=0.2)
+    message = str(info.value)
+    assert "10.36 to 40.28 mm" in message
+    assert "at least 374 layers" in message
+    assert "only 84 fit below its lowest point" in message

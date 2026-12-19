@@ -100,6 +100,7 @@ from anticline.toolpath.flow import flow_summary, summary_lines
 from anticline.toolpath.ir import Toolpath
 from anticline.toolpath.safety import SafetyReport
 from anticline.ui.bug_report import BugReportDialog, open_folder
+from anticline.ui.confetti import animations_enabled
 from anticline.ui.layer_slider import LayerSlider
 from anticline.ui.panel import (
     SHADOW_MARGIN,
@@ -127,6 +128,8 @@ from anticline.ui.widgets import NoWheelComboBox
 log = logging.getLogger(__name__)
 
 MIN_WINDOW_W: Final = 720
+CELEBRATED_KEY: Final = "celebrated_first_nonplanar_slice"
+"""Preferences ``extensions`` key: the first-non-planar-slice confetti has run."""
 MIN_WINDOW_H: Final = 480
 
 PLACEHOLDERS: Final = {
@@ -814,6 +817,7 @@ class MainWindow(QtWidgets.QMainWindow):
         pins: frozenset[str] | None = None,
         advanced: bool | None = None,
         presets: dict[str, str] | None = None,
+        extensions: dict[str, object] | None = None,
     ) -> None:
         prefs = self._prefs
         if pins is not None:
@@ -822,6 +826,8 @@ class MainWindow(QtWidgets.QMainWindow):
             prefs = msgspec.structs.replace(prefs, advanced=advanced)
         if presets is not None:
             prefs = msgspec.structs.replace(prefs, presets=presets)
+        if extensions is not None:
+            prefs = msgspec.structs.replace(prefs, extensions=extensions)
         self._prefs = prefs
         if self._startup.user_dir is not None:
             try:
@@ -1951,6 +1957,21 @@ class MainWindow(QtWidgets.QMainWindow):
             self._job_cancel = cancel
             self.viewport.set_stop_link(True)
 
+    def _maybe_celebrate(self, project: Project) -> None:
+        """Confetti on the first slice with an anchor, once per install (owner, 2026-12-19).
+
+        Remembered under ``CELEBRATED_KEY`` in the preferences' ``extensions``, which
+        older versions keep untouched, so no schema change is needed. Skipped (but
+        still remembered) when Windows animations are off.
+        """
+        if self._prefs.extensions.get(CELEBRATED_KEY):
+            return
+        if not any(body.has_anchors for body in project.plate.bodies):
+            return
+        if animations_enabled():
+            self.viewport.celebrate()
+        self._save_prefs(extensions={**self._prefs.extensions, CELEBRATED_KEY: True})
+
     def _stop_slicing(self) -> None:
         """The "[stop slicing]" link was clicked: ask the slice to stop (owner, 2026-12-06).
 
@@ -1998,6 +2019,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return  # the plate changed while slicing; the result is already stale
         self._slice, self._sliced_project = result, project
         self._safety = report
+        self._maybe_celebrate(project)
         self._slice_seconds = seconds
         self.top_bar.output_button.setEnabled(True)
         self.viewport.set_toolpath(result.toolpath, self._color_mode)

@@ -234,6 +234,9 @@ class _FakeViewport:
     def set_estimate_top(self, top_px: float) -> None:
         self.estimate_top = top_px
 
+    def celebrate(self) -> None:
+        self.celebrations = getattr(self, "celebrations", 0) + 1
+
     def set_info(self, lines: Any) -> None:
         self.info = lines
 
