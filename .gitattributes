@@ -1,0 +1,19 @@
+# Normalize text line endings in the repo; let Git detect text vs binary.
+* text=auto
+
+# Shell scripts must keep LF on Windows checkouts, or sh fails on the CR.
+.githooks/* text eol=lf
+*.sh text eol=lf
+
+# G-code (templates, golden files) is byte-compared and sent to printers: LF only.
+*.gcode text eol=lf
+
+# CAD and mesh binaries: never touch line endings, never diff as text.
+*.SLDPRT binary
+*.SLDASM binary
+*.SLDDRW binary
+*.STL binary
+*.stl binary
+*.3mf binary
+*.png binary
+*.jpg binary

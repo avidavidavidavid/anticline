@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "name": "0.20mm Standard",
+  "kind": "process",
+  "inherits": null,
+  "values": {},
+  "extensions": {}
+}

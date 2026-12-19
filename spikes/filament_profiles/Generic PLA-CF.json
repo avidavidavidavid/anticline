@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "name": "Generic PLA-CF",
+  "kind": "filament",
+  "inherits": null,
+  "values": {
+    "nozzle_temp_c": 220.0,
+    "nozzle_temp_initial_layer_c": 220.0,
+    "bed_temp_c": 65.0,
+    "bed_temp_initial_layer_c": 65.0,
+    "flow_ratio": 0.95,
+    "max_volumetric_speed_mm3_s": 12.0,
+    "filament_diameter_mm": 1.75,
+    "filament_density_g_cm3": 1.24,
+    "fan_min_speed_pct": 60.0,
+    "fan_max_speed_pct": 80.0,
+    "fan_off_first_layers": 1,
+    "fan_cooling_layer_time_s": 80.0,
+    "slow_down_layer_time_s": 8.0,
+    "slow_down_min_speed_mm_s": 20.0
+  },
+  "extensions": {
+    "anticline_notes": "All values: OrcaSlicer f147b6f BBL/filament Generic PLA-CF @BBL A1M (resolved). Bambu PLA-CF datasheet V3 density 1.22 g/cm3 (different product). Needs hardened nozzle."
+  }
+}

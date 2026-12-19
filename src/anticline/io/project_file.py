@@ -1,0 +1,394 @@
+"""The ``.anticline`` project file: a zip with ``project.json`` and the source CAD files.
+
+Context:
+    Owner decision (S5): a project embeds copies of its source files, so it travels
+    intact (like a 3MF). Layout:
+
+    - ``project.json``: ``ProjectDoc`` (strict msgspec, ``schema_version``);
+    - ``sources/<n><suffix>``: the original STEP/IGES/BREP/STL/OBJ bytes.
+
+    Opening re-imports each embedded source through the contained import worker
+    (``io.importer``) and re-applies the saved placements, so CAD fidelity is kept and
+    there is only one geometry parsing path.
+
+    Project files are untrusted input (docs/conventions/security.md). Reading never
+    extracts the archive wholesale: only ``project.json`` and the sources it lists are
+    read, by exact name; entry count, sizes and compression ratio are capped and
+    enforced while streaming; each source's SHA-256 is checked; sources are written to
+    our own folder under our own names. Project files never trigger commands.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import struct
+import tempfile
+import zipfile
+import zlib
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Annotated, BinaryIO, Final, Literal
+
+import msgspec
+
+from anticline.core.jsonfile import JsonFileError, decode_json, encode_pretty
+from anticline.io.importer import clean_text
+
+PROJECT_SCHEMA_VERSION: Final = 1
+PROJECT_SUFFIX: Final = ".anticline"
+MAX_PROJECT_BYTES: Final = 2 << 30
+"""Largest project file opened (2 GiB)."""
+MAX_ENTRIES: Final = 1000
+MAX_DIRECTORY_BYTES: Final = 1 << 20
+"""Largest zip central directory read (checked before ``zipfile`` parses it; SEC-017)."""
+MAX_MANIFEST_BYTES: Final = 4 << 20
+MAX_SOURCE_BYTES: Final = 1 << 30
+MAX_TOTAL_BYTES: Final = 2 << 30
+MAX_SOURCES: Final = 64
+"""Each source is re-imported on open, so their number is kept modest (SEC-019)."""
+MAX_BODIES: Final = 1000
+MAX_ANCHOR_IDS: Final = 1_000_000
+"""Most anchor face or triangle ids one body may list (S12)."""
+MAX_RATIO: Final = 200
+"""Largest uncompressed/compressed size ratio accepted for an entry (zip bombs)."""
+_SOURCE_MEMBER = re.compile(r"^sources/\d{1,6}\.(step|stp|iges|igs|brep|brp|stl|obj)$")
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+_ID = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+"""Body and source ids, machine ids and plate types: short, plain identifiers."""
+_COMPRESSION: Final = frozenset({zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED})
+_EOCD: Final = struct.Struct("<4s4H2LH")
+"""End of central directory record (22 bytes, then the archive comment)."""
+_EOCD_SIG: Final = b"PK\x05\x06"
+_ZIP64_LOCATOR_SIG: Final = b"PK\x06\x07"
+
+
+class ProjectFileError(Exception):
+    """A project file could not be read or written; ``str()`` is safe to show."""
+
+
+class BodyDoc(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """One body: where it came from and where it sits."""
+
+    id: str
+    name: str
+    kind: Literal["solid", "surface"]
+    role: Literal["part", "anchor", "modifier", "keepout"]
+    source: str
+    """``SourceDoc.id`` of the file the body came from."""
+    body_index: int
+    up_axis: Literal["Z", "Y"] = "Z"
+    matrix: tuple[float, ...]
+    """The 4x4 placement, row-major (16 numbers)."""
+    visible: bool = True
+    anchor_faces: tuple[int, ...] = ()
+    """B-rep face ids marked as anchors (S12); optional, so older files still load."""
+    anchor_triangles: tuple[int, ...] = ()
+    """Triangle indices marked as anchors on meshes without B-rep faces (S12)."""
+    anchor_mode: Literal[
+        "blend_to_flat", "fade_to_top", "blend_to_next_anchor", "continue_to_top"
+    ] = "blend_to_flat"
+    """What the layers do above this body's anchor (S16); optional, so older files load."""
+    anchor_before_mode: Literal[
+        "blend_from_flat", "fade_from_bottom", "blend_from_last_anchor", "continue_from_bottom"
+    ] = "blend_from_flat"
+    """What the layers do below it (ADR-0013); optional, so older files load."""
+    infill_density_pct: Annotated[float, msgspec.Meta(ge=0.0, le=100.0)] | None = None
+    """A modifier's sparse infill density inside it, percent (S19); None keeps the plate's."""
+    infill_pattern: Literal["grid", "rectilinear", "gyroid"] | None = None
+    """A modifier's sparse infill pattern inside it (S19); None keeps the plate's."""
+    wall_loops: Annotated[int, msgspec.Meta(ge=0, le=100)] | None = None
+    """A modifier's wall count inside it (S19); None keeps the plate's."""
+
+
+class SourceDoc(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """One embedded source file."""
+
+    id: str
+    name: str
+    """The original file name (display only; never used as a path)."""
+    member: str
+    """Archive member, ``sources/<n><suffix>``."""
+    size: int
+    sha256: str
+
+
+class SettingsDoc(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """Selected presets and unsaved setting edits, by preset kind."""
+
+    presets: dict[str, str] = msgspec.field(default_factory=dict)
+    edits: dict[str, dict[str, bool | int | float | str]] = msgspec.field(default_factory=dict)
+
+
+class ProjectDoc(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """``project.json``."""
+
+    schema_version: int
+    machine_id: str
+    plate_type: str
+    bodies: tuple[BodyDoc, ...]
+    sources: tuple[SourceDoc, ...]
+    settings: SettingsDoc = msgspec.field(default_factory=SettingsDoc)
+    extensions: dict[str, object] = msgspec.field(default_factory=dict)
+
+
+_DECODER: Final = msgspec.json.Decoder(ProjectDoc)
+
+
+@dataclass(frozen=True, slots=True)
+class LoadedProject:
+    """What ``read_project`` hands back.
+
+    Attributes:
+        doc: The validated ``project.json``.
+        sources: Source id -> extracted file in ``folder`` (named by us).
+    """
+
+    doc: ProjectDoc
+    sources: Mapping[str, Path]
+
+
+def write_project(path: Path, doc: ProjectDoc, sources: Mapping[str, Path]) -> None:
+    """Write a project file atomically.
+
+    Args:
+        path: Destination ``.anticline`` file.
+        doc: The project; its ``sources`` give member names (``sources/<n><suffix>``).
+        sources: Source id -> the file on disk to embed.
+
+    Raises:
+        ProjectFileError: If a source is missing or the file cannot be written.
+    """
+    tmp_name: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "wb", dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False
+        ) as tmp:
+            tmp_name = tmp.name
+            with zipfile.ZipFile(
+                tmp, "w", compression=zipfile.ZIP_DEFLATED, strict_timestamps=False
+            ) as archive:
+                archive.writestr("project.json", encode_pretty(doc))
+                for source in doc.sources:
+                    if not _SOURCE_MEMBER.match(source.member):
+                        raise ProjectFileError(f"bad source member name {source.member!r}")
+                    file = sources.get(source.id)
+                    if file is None or not file.is_file():
+                        raise ProjectFileError(f"the source file for {source.name!r} is missing")
+                    archive.write(file, source.member)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp_name, path)
+        tmp_name = None
+    except OSError as exc:
+        raise ProjectFileError(
+            f"{path.name}: cannot write the project ({exc.strerror or exc})"
+        ) from exc
+    except (ValueError, zipfile.LargeZipFile) as exc:
+        raise ProjectFileError(f"{path.name}: cannot write the project ({exc})") from exc
+    finally:
+        if tmp_name is not None:
+            Path(tmp_name).unlink(missing_ok=True)
+
+
+def source_doc(source_id: str, index: int, file: Path, name: str | None = None) -> SourceDoc:
+    """Describe a file to embed (computes its size and SHA-256).
+
+    Args:
+        source_id: Id the bodies use for it.
+        index: Its number in the archive (``sources/<index><suffix>``).
+        file: The file on disk.
+        name: Display name to record; defaults to the file's own name.
+    """
+    digest = hashlib.sha256()
+    with file.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    suffix = file.suffix.lower()
+    return SourceDoc(
+        id=source_id,
+        name=name if name is not None else file.name,
+        member=f"sources/{index}{suffix}",
+        size=file.stat().st_size,
+        sha256=digest.hexdigest(),
+    )
+
+
+def _check_entry(info: zipfile.ZipInfo, limit: int) -> None:
+    if info.file_size > limit:
+        raise ProjectFileError(f"{info.filename} is larger than allowed")
+    if info.file_size > MAX_RATIO * info.compress_size:
+        raise ProjectFileError(f"{info.filename} is compressed suspiciously well (zip bomb?)")
+    if info.flag_bits & 0x1:
+        raise ProjectFileError(f"{info.filename} is encrypted")
+    if info.compress_type not in _COMPRESSION:
+        raise ProjectFileError(f"{info.filename} uses an unsupported compression method")
+
+
+def _check_directory(f: BinaryIO, size: int) -> None:
+    """Refuse archives whose central directory is too big to parse safely (SEC-017).
+
+    ``zipfile`` builds a ``ZipInfo`` for every central-directory record before we can
+    count them, so a ZIP64 archive could hold tens of millions of records. This reads
+    the end-of-directory record the way ``zipfile`` finds it and checks the declared
+    sizes first. ZIP64 is refused: our own files never need it (sources are capped
+    well below its thresholds).
+    """
+    tail_len = min(size, _EOCD.size + 0xFFFF + 20)
+    f.seek(size - tail_len)
+    tail = f.read(tail_len)
+    if tail[-_EOCD.size : -_EOCD.size + 4] == _EOCD_SIG and tail[-2:] == b"\x00\x00":
+        pos = len(tail) - _EOCD.size  # no archive comment: zipfile's first guess
+    else:
+        pos = tail.rfind(_EOCD_SIG)
+    if pos < 0 or pos + _EOCD.size > len(tail):
+        raise ProjectFileError("not a zip archive")
+    _sig, _disk, _cd_disk, n_disk, n_total, cd_size, _cd_offset, _comment = _EOCD.unpack_from(
+        tail, pos
+    )
+    if pos >= 20 and tail[pos - 20 : pos - 16] == _ZIP64_LOCATOR_SIG:
+        raise ProjectFileError("ZIP64 archives are not supported")
+    if max(n_disk, n_total) > MAX_ENTRIES:
+        raise ProjectFileError(f"too many entries ({max(n_disk, n_total)})")
+    if cd_size > MAX_DIRECTORY_BYTES:
+        raise ProjectFileError("the archive directory is larger than allowed")
+    f.seek(0)
+
+
+def _copy_bounded(archive: zipfile.ZipFile, info: zipfile.ZipInfo, dest: Path, limit: int) -> str:
+    """Stream one entry to ``dest``, enforcing ``limit`` on the bytes actually read."""
+    digest = hashlib.sha256()
+    written = 0
+    with archive.open(info) as src, dest.open("wb") as out:
+        while chunk := src.read(1 << 20):
+            written += len(chunk)
+            if written > limit:
+                raise ProjectFileError(f"{info.filename} is larger than its header says")
+            digest.update(chunk)
+            out.write(chunk)
+    return digest.hexdigest()
+
+
+def read_project(path: Path, folder: Path) -> LoadedProject:
+    """Read and validate a project file, extracting its sources into ``folder``.
+
+    Args:
+        path: The ``.anticline`` file (untrusted).
+        folder: An empty folder we own; sources are written there as ``<n><suffix>``.
+
+    Returns:
+        The validated document and the extracted sources.
+
+    Raises:
+        ProjectFileError: If the file is too large, not a valid archive, breaks a cap,
+            or its ``project.json`` or sources are missing, malformed or don't match.
+    """
+    extracted: dict[str, Path] = {}
+    try:
+        with path.open("rb") as handle:
+            size = os.fstat(handle.fileno()).st_size
+            if size > MAX_PROJECT_BYTES:
+                raise ProjectFileError("the file is larger than allowed")
+            _check_directory(handle, size)
+            with zipfile.ZipFile(handle) as archive:
+                doc = _read_archive(archive, folder, extracted)
+    except (ProjectFileError, JsonFileError) as exc:
+        _remove(extracted.values())
+        raise ProjectFileError(f"{path.name}: {exc}") from exc
+    except (
+        zipfile.BadZipFile,
+        zlib.error,
+        OSError,
+        ValueError,
+        EOFError,
+        NotImplementedError,
+        RuntimeError,
+        MemoryError,
+    ) as exc:
+        _remove(extracted.values())
+        reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else exc
+        raise ProjectFileError(f"{path.name}: not a readable project file ({reason})") from exc
+    return LoadedProject(doc, extracted)
+
+
+def _remove(files: Iterable[Path]) -> None:
+    """Delete extracted files after a failed read (best effort)."""
+    for file in list(files):
+        file.unlink(missing_ok=True)
+
+
+def _read_archive(archive: zipfile.ZipFile, folder: Path, extracted: dict[str, Path]) -> ProjectDoc:
+    """The body of ``read_project``; fills ``extracted`` as it goes (for clean-up)."""
+    infos = archive.infolist()
+    if len(infos) > MAX_ENTRIES:
+        raise ProjectFileError(f"too many entries ({len(infos)})")
+    by_name = {i.filename: i for i in infos}
+    if len(by_name) != len(infos):
+        raise ProjectFileError("duplicate entries in the archive")
+    manifest = by_name.get("project.json")
+    if manifest is None:
+        raise ProjectFileError("project.json is missing")
+    _check_entry(manifest, MAX_MANIFEST_BYTES)
+    with archive.open(manifest) as f:
+        data = f.read(MAX_MANIFEST_BYTES + 1)
+    doc = decode_json(_DECODER, data, source="project.json", max_bytes=MAX_MANIFEST_BYTES)
+    _validate(doc)
+    total = 0
+    for index, source in enumerate(doc.sources):
+        shown = clean_text(source.name, 60)
+        info = by_name.get(source.member)
+        if info is None:
+            raise ProjectFileError(f"the source {shown!r} is missing from the project")
+        _check_entry(info, MAX_SOURCE_BYTES)
+        if info.file_size != source.size:
+            raise ProjectFileError(f"the source {shown!r} is damaged (size mismatch)")
+        total += info.file_size
+        if total > MAX_TOTAL_BYTES:
+            raise ProjectFileError("the project's sources are larger than allowed")
+        dest = folder / f"{index}{Path(source.member).suffix}"
+        extracted[source.id] = dest  # listed first, so a partial file is removed too
+        digest = _copy_bounded(archive, info, dest, source.size)
+        if digest != source.sha256:
+            raise ProjectFileError(f"the source {shown!r} is damaged (checksum mismatch)")
+    return doc
+
+
+def _validate(doc: ProjectDoc) -> None:
+    if doc.schema_version > PROJECT_SCHEMA_VERSION:
+        raise ProjectFileError("this project was saved by a newer Anticline; update to open it")
+    if doc.schema_version < 1:
+        raise ProjectFileError(f"invalid schema_version {doc.schema_version}")
+    if len(doc.sources) > MAX_SOURCES or len(doc.bodies) > MAX_BODIES:
+        raise ProjectFileError("the project has too many sources or bodies")
+    if not _ID.match(doc.machine_id) or not _ID.match(doc.plate_type):
+        raise ProjectFileError("project.json has a malformed machine id or plate type")
+    ids = [s.id for s in doc.sources]
+    if len(set(ids)) != len(ids) or len({s.member for s in doc.sources}) != len(ids):
+        raise ProjectFileError("duplicate sources in project.json")
+    for source in doc.sources:
+        if (
+            not _ID.match(source.id)
+            or not _SOURCE_MEMBER.match(source.member)
+            or not _HEX64.match(source.sha256)
+            or source.size < 0
+        ):
+            raise ProjectFileError(f"bad source entry {clean_text(source.member, 60)!r}")
+    known = set(ids)
+    body_ids = [b.id for b in doc.bodies]
+    if len(set(body_ids)) != len(body_ids):
+        raise ProjectFileError("duplicate body ids in project.json")
+    for body in doc.bodies:
+        if not _ID.match(body.id):
+            raise ProjectFileError(f"malformed body id {clean_text(body.id, 40)!r}")
+        if body.source not in known:
+            raise ProjectFileError(f"body {body.id!r} refers to an unknown source")
+        if len(body.matrix) != 16 or body.body_index < 0:
+            raise ProjectFileError(f"body {body.id!r} has a malformed placement")
+        if (
+            len(body.anchor_faces) > MAX_ANCHOR_IDS
+            or len(body.anchor_triangles) > MAX_ANCHOR_IDS
+            or any(i < 0 for i in (*body.anchor_faces, *body.anchor_triangles))
+        ):
+            raise ProjectFileError(f"body {body.id!r} has malformed anchors")

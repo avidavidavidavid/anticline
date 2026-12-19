@@ -1,0 +1,308 @@
+"""Save a ``Project`` to a ``.anticline`` file and open one again (S5 step 5).
+
+Context:
+    ``project_file`` handles the archive and its validation; this module maps between
+    the in-memory ``Project`` and ``ProjectDoc``. Opening re-imports every embedded
+    source through the contained worker (``io.importer``) and re-applies the saved
+    placements, so all geometry still enters through one checked path. It is headless
+    and can run on a background thread.
+
+    A body remembers its source by ``SourceRef.file`` (a source id) and
+    ``body_index`` (which body of that file); the caller keeps the id -> file map.
+    Saving renumbers the sources ``src-0``, ``src-1``... in the file, so in-memory ids
+    (which may be file names) never reach it; opening returns the file's ids.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Final, Literal
+
+import numpy as np
+
+from anticline.io.importer import ModelImportError, clean_text, import_file
+from anticline.io.project_file import (
+    PROJECT_SCHEMA_VERSION,
+    BodyDoc,
+    ProjectDoc,
+    ProjectFileError,
+    SettingsDoc,
+    read_project,
+    source_doc,
+    write_project,
+)
+from anticline.model.body import AnchorBeforeMode, AnchorMode, Body, BodyKind, Role, SourceRef
+from anticline.model.project import Plate, Project
+from anticline.model.transform import Transform
+from anticline.settings.catalog import MACHINE_GCODE_KEYS
+from anticline.settings.library import PRESET_KINDS
+from anticline.settings.presets import LayerKind
+from anticline.settings.schema import SettingError
+from anticline.settings.session import SettingsSession
+
+MAX_PROJECT_TRIANGLES: Final = 20_000_000
+"""Triangles kept across all sources of an opened project (SEC-019)."""
+MAX_OFFSET_MM: Final = 1e6
+SCALE_RANGE: Final = (1e-3, 1e3)
+"""Placements outside these bounds are refused on open (SEC-023)."""
+
+
+@dataclass(frozen=True, slots=True)
+class OpenedProject:
+    """A project read back from disk.
+
+    Attributes:
+        project: The document (bodies placed as saved).
+        sources: Source id -> extracted source file (inside the caller's folder).
+        settings: Saved preset selection and unsaved edits.
+        warnings: Bodies or sources that could not be restored, for the user.
+        source_names: Source id -> original file name (cleaned; display only).
+    """
+
+    project: Project
+    sources: Mapping[str, Path]
+    settings: SettingsDoc
+    warnings: tuple[str, ...] = field(default_factory=tuple)
+    source_names: Mapping[str, str] = field(default_factory=dict)
+
+
+def save_project_file(
+    path: Path,
+    project: Project,
+    sources: Mapping[str, Path],
+    settings: SettingsDoc,
+    names: Mapping[str, str] | None = None,
+) -> list[str]:
+    """Write ``project`` with its source files embedded.
+
+    Args:
+        path: Destination file.
+        project: The document (its ``machine_id`` and plate type are saved too).
+        sources: Source id -> file on disk, for every id the bodies refer to.
+        settings: Preset selection and edits to store.
+        names: Source id -> original file name, where it differs from the file on disk
+            (sources extracted from an opened project are named ``<n><suffix>``).
+
+    Returns:
+        Warnings for bodies that could not be saved (no known source).
+
+    Raises:
+        ProjectFileError: If a source file is missing or the file cannot be written.
+    """
+    warnings: list[str] = []
+    file_ids: dict[str, str] = {}  # in-memory source id -> id in the file
+    bodies: list[BodyDoc] = []
+    for body in project.plate.bodies:
+        ref = body.source
+        if ref is None or ref.file not in sources:
+            warnings.append(f"{body.name}: its source file is unknown, so it was not saved")
+            continue
+        file_id = file_ids.setdefault(ref.file, f"src-{len(file_ids)}")
+        bodies.append(
+            BodyDoc(
+                id=body.id,
+                name=body.name,
+                kind=body.kind.value,
+                role=body.role.value,
+                source=file_id,
+                body_index=ref.body_index,
+                up_axis=ref.up_axis,
+                matrix=tuple(float(v) for v in body.transform.matrix.ravel()),
+                visible=body.visible,
+                anchor_faces=tuple(sorted(body.anchor_faces)),
+                anchor_triangles=tuple(sorted(body.anchor_triangles)),
+                anchor_mode=body.anchor_mode.value,
+                anchor_before_mode=body.anchor_before_mode.value,
+                infill_density_pct=body.infill_density_pct,
+                infill_pattern=body.infill_pattern,  # type: ignore[arg-type]  # checked on load
+                wall_loops=body.wall_loops,
+            )
+        )
+    try:
+        docs = tuple(
+            source_doc(fid, i, sources[sid], (names or {}).get(sid))
+            for i, (sid, fid) in enumerate(file_ids.items())
+        )
+    except OSError as exc:
+        raise ProjectFileError(f"a source file could not be read ({exc.strerror or exc})") from exc
+    doc = ProjectDoc(
+        schema_version=PROJECT_SCHEMA_VERSION,
+        machine_id=project.machine_id,
+        plate_type=project.plate.plate_type,
+        bodies=tuple(bodies),
+        sources=docs,
+        settings=settings,
+    )
+    write_project(path, doc, {fid: sources[sid] for sid, fid in file_ids.items()})
+    return warnings
+
+
+def open_project_file(
+    path: Path,
+    folder: Path,
+    *,
+    timeout_s: float = 180.0,
+    deadline_s: float = 600.0,
+    cancel: threading.Event | None = None,
+) -> OpenedProject:
+    """Read a project, re-import its sources and rebuild the bodies.
+
+    Args:
+        path: The ``.anticline`` file (untrusted).
+        folder: An empty folder we own for the extracted sources.
+        timeout_s: Import timeout per source.
+        deadline_s: Time allowed for all imports together; sources not reached in
+            time are reported in ``warnings``.
+        cancel: Set it to stop between sources (e.g. when the window closes).
+
+    Returns:
+        The rebuilt project; anything that could not be restored is listed in
+        ``warnings`` (the rest still opens).
+
+    Raises:
+        ProjectFileError: If the file itself is unreadable or invalid, or ``cancel``
+            was set.
+
+    Algorithm:
+        Sources are re-imported one at a time, and each import is dropped once its
+        bodies are built, so peak memory is one import plus the kept meshes.
+    """
+    started = time.monotonic()
+    loaded = read_project(path, folder)
+    doc = loaded.doc
+    names = {s.id: clean_text(s.name) or s.id for s in doc.sources}
+    warnings: list[str] = []
+    built: dict[int, Body] = {}  # doc position -> body, to keep the saved order
+    triangles = 0
+    groups: dict[tuple[str, str], list[int]] = {}
+    for position, entry in enumerate(doc.bodies):
+        groups.setdefault((entry.source, entry.up_axis), []).append(position)
+    for (source_id, up_axis), positions in groups.items():
+        if cancel is not None and cancel.is_set():
+            raise ProjectFileError(f"{path.name}: opening was cancelled")
+        remaining = deadline_s - (time.monotonic() - started)
+        if remaining <= 0 or triangles > MAX_PROJECT_TRIANGLES:
+            reason = "took too long" if remaining <= 0 else "is too large"
+            warnings.append(f"{names[source_id]}: not opened (the project {reason})")
+            continue
+        axis: Literal["Z", "Y"] = "Y" if up_axis == "Y" else "Z"
+        try:
+            result = import_file(
+                loaded.sources[source_id], up_axis=axis, timeout_s=min(timeout_s, remaining)
+            )
+        except ModelImportError as exc:
+            warnings.append(f"{names[source_id]}: could not be re-imported ({exc})")
+            continue
+        triangles += sum(len(b.mesh.faces) for b in result.bodies)
+        for position in positions:
+            entry = doc.bodies[position]
+            name = clean_text(entry.name) or "part"
+            if entry.body_index >= len(result.bodies):
+                warnings.append(f"{name}: its source no longer has body {entry.body_index + 1}")
+                continue
+            try:
+                transform = _placement(entry.matrix)
+            except ValueError as exc:
+                warnings.append(f"{name}: invalid placement ({exc})")
+                continue
+            imported = result.bodies[entry.body_index]
+            anchor_tris = frozenset(
+                i for i in entry.anchor_triangles if i < len(imported.mesh.faces)
+            )
+            if len(anchor_tris) != len(set(entry.anchor_triangles)):
+                warnings.append(f"{name}: some anchor faces no longer match its source")
+            built[position] = Body(
+                id=entry.id,
+                name=name,
+                kind=BodyKind(entry.kind),
+                role=Role(entry.role),
+                mesh=imported.mesh,
+                face_ids=imported.face_ids,
+                transform=transform,
+                source=SourceRef(entry.source, entry.body_index, entry.up_axis),
+                visible=entry.visible,
+                anchor_faces=frozenset(entry.anchor_faces),
+                anchor_triangles=anchor_tris,
+                anchor_mode=AnchorMode(entry.anchor_mode),
+                anchor_before_mode=AnchorBeforeMode(entry.anchor_before_mode),
+                infill_density_pct=entry.infill_density_pct,
+                infill_pattern=entry.infill_pattern,
+                wall_loops=entry.wall_loops,
+            )
+        del result
+    bodies = tuple(built[position] for position in sorted(built))
+    project = Project(
+        plates=(Plate(bodies=bodies, plate_type=doc.plate_type),), machine_id=doc.machine_id
+    )
+    return OpenedProject(project, dict(loaded.sources), doc.settings, tuple(warnings), names)
+
+
+def apply_settings(session: SettingsSession, settings: SettingsDoc) -> list[str]:
+    """Apply a project's saved presets and edits to a settings session.
+
+    Context:
+        Opening a project in the app and slicing one with ``anticline slice`` both
+        use this, so a project resolves to the same settings either way. The
+        project file is untrusted: preset names and setting keys are only looked up,
+        values go through the catalog's validation (``SettingsSession.set_value``),
+        and names quoted in messages are cleaned.
+
+    Args:
+        session: The session to change. Its current edits are dropped first, so the
+            result is the project's selection plus the project's edits.
+        settings: The project's ``SettingsDoc`` (preset name per kind, edits per kind).
+
+    Returns:
+        Messages for anything that couldn't be applied: a preset that isn't
+        installed (the current one is kept), an unknown setting or an invalid value
+        (skipped). Empty if everything applied.
+    """
+    problems: list[str] = []
+    for kind in PRESET_KINDS:
+        for key in list(session.edits(kind)):
+            session.reset(key)
+    for kind_name, preset_name in settings.presets.items():
+        shown = clean_text(preset_name, 60)
+        try:
+            session.select(LayerKind(kind_name), preset_name)
+        except (KeyError, ValueError):
+            problems.append(f"Preset {shown!r} is not installed; kept the current one")
+    for edits in settings.edits.values():
+        for key, value in edits.items():
+            shown = clean_text(key, 60)
+            if key in MACHINE_GCODE_KEYS:
+                # SEC-045: G-code sent to the printer only comes from the user's own
+                # printer settings, never from a project someone else may have made.
+                problems.append(
+                    f"Setting {shown!r} in the project was not loaded: printer G-code "
+                    "only comes from your own printer settings"
+                )
+                continue
+            try:
+                session.set_value(key, value)
+            except KeyError:
+                problems.append(f"Setting {shown!r} is not known here; skipped")
+            except SettingError as exc:
+                problems.append(f"Setting {shown!r} was not restored: {clean_text(str(exc))}")
+    return problems
+
+
+def _placement(matrix: tuple[float, ...]) -> Transform:
+    """A saved placement as a ``Transform``, refusing absurd sizes (SEC-023).
+
+    Raises:
+        ValueError: If it is not a valid transform, moves a body more than
+            ``MAX_OFFSET_MM`` or scales an axis outside ``SCALE_RANGE``.
+    """
+    m = np.asarray(matrix, dtype=np.float64).reshape(4, 4)
+    # Bound the raw numbers first, so nothing below can overflow.
+    if not np.all(np.isfinite(m)) or not np.all(np.abs(m) <= MAX_OFFSET_MM):
+        raise ValueError("its numbers are out of range")
+    scales = np.linalg.norm(m[:3, :3], axis=0)
+    if not np.all((scales >= SCALE_RANGE[0]) & (scales <= SCALE_RANGE[1])):
+        raise ValueError("its scale is out of range")
+    return Transform(m)

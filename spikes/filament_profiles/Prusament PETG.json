@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "name": "Prusament PETG",
+  "kind": "filament",
+  "inherits": null,
+  "values": {
+    "nozzle_temp_c": 250.0,
+    "nozzle_temp_initial_layer_c": 250.0,
+    "bed_temp_c": 80.0,
+    "bed_temp_initial_layer_c": 80.0,
+    "flow_ratio": 0.95,
+    "max_volumetric_speed_mm3_s": 10.0,
+    "filament_diameter_mm": 1.75,
+    "filament_density_g_cm3": 1.27,
+    "fan_min_speed_pct": 40.0,
+    "fan_max_speed_pct": 90.0,
+    "fan_off_first_layers": 3,
+    "fan_cooling_layer_time_s": 30.0,
+    "slow_down_layer_time_s": 8.0,
+    "slow_down_min_speed_mm_s": 10.0
+  },
+  "extensions": {
+    "anticline_notes": "Prusament PETG product page: nozzle 250+-10 C, bed 80+-10 C, fan 50 %. Flow, volumetric speed, fan, layer times, density 1.27: OrcaSlicer f147b6f resources/profiles/Prusa/filament Prusament PETG @MK4 (resolved; density not confirmed on a datasheet, unverified)."
+  }
+}

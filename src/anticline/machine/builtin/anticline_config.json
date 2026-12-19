@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "machines": [
+    {
+      "id": "a1_mini",
+      "machine_config": "bambu_a1_mini",
+      "name": "Bambu Lab A1 mini",
+      "connection": {
+        "type": "file_export"
+      }
+    },
+    {
+      "id": "p1s",
+      "machine_config": "bambu_p1s",
+      "name": "Bambu Lab P1S",
+      "connection": {
+        "type": "file_export"
+      }
+    },
+    {
+      "id": "qidi_plus4",
+      "machine_config": "qidi_plus4",
+      "name": "Qidi Plus 4",
+      "connection": {
+        "type": "file_export"
+      }
+    }
+  ],
+  "default_machine": "a1_mini",
+  "extensions": {}
+}

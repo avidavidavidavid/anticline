@@ -1,0 +1,29 @@
+"""Tests for the application entry point's argument parser (``anticline.ui.app``)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from anticline.ui.app import parse_args
+
+pytestmark = pytest.mark.gui
+
+
+def test_help_points_to_the_command_line_slicer(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as info:
+        parse_args(["--help"])
+    assert info.value.code == 0
+    assert "anticline slice --help" in capsys.readouterr().out
+
+
+def test_defaults_and_options() -> None:
+    ns = parse_args([])
+    assert not ns.no_models
+    assert ns.smoke is None
+    assert ns.screenshot is None
+    ns = parse_args(["--no-models", "--smoke", "2.5", "--screenshot", "s.png"])
+    assert ns.no_models
+    assert ns.smoke == pytest.approx(2.5, abs=1e-9)
+    assert ns.screenshot == Path("s.png")

@@ -1,0 +1,83 @@
+{
+  "adapter": "NVIDIA GeForce RTX 3070 (DiscreteGPU, Vulkan)",
+  "driver": "NVIDIA / 610.60",
+  "vsync": true,
+  "present_method": "WgpuContextToScreen",
+  "physical_size": [
+    2835,
+    2108
+  ],
+  "gpu_sync_each_frame": false,
+  "segments": 2000000,
+  "frames_per_phase": 300,
+  "timed_out": false,
+  "frozen": false,
+  "cold_start_s": 2.7116942405700684,
+  "import_to_first_frame_s": 2.669509172439575,
+  "step_import_ms": 413.09390000060375,
+  "toolpath_gen_s": 0.15939529999923252,
+  "step": {
+    "verts": 42,
+    "tris": 24,
+    "bbox_min": [
+      -5.0,
+      -5.0,
+      0.0
+    ],
+    "bbox_max": [
+      5.0,
+      5.0,
+      10.0
+    ]
+  },
+  "queue_write_buffer_calls_during_scrub": 903,
+  "queue_write_buffer_bytes_during_scrub": 95116,
+  "phases": {
+    "orbit": {
+      "frame_interval": {
+        "n": 300,
+        "median_ms": 9.590349999598402,
+        "p95_ms": 12.578730000132055,
+        "max_ms": 13.135999999576597,
+        "mean_ms": 9.938952666670957
+      },
+      "cpu_draw_callback": {
+        "n": 300,
+        "median_ms": 9.214050000082352,
+        "p95_ms": 12.321494999468996,
+        "max_ms": 12.771499999871594,
+        "mean_ms": 9.709167333342824
+      },
+      "cpu_update_step": {
+        "n": 300,
+        "median_ms": 0.20940000013069948,
+        "p95_ms": 0.29335499966691714,
+        "max_ms": 0.3918999991583405,
+        "mean_ms": 0.2208270000422393
+      }
+    },
+    "scrub": {
+      "frame_interval": {
+        "n": 300,
+        "median_ms": 8.403700000599201,
+        "p95_ms": 11.47102999884737,
+        "max_ms": 12.71919999999227,
+        "mean_ms": 8.836981333333824
+      },
+      "cpu_draw_callback": {
+        "n": 300,
+        "median_ms": 8.15859999966051,
+        "p95_ms": 11.209764999694016,
+        "max_ms": 12.287699999433244,
+        "mean_ms": 8.615098666668928
+      },
+      "cpu_update_step": {
+        "n": 300,
+        "median_ms": 0.0121000011858996,
+        "p95_ms": 0.019799999881797703,
+        "max_ms": 0.20910000057483558,
+        "mean_ms": 0.013904333281971049
+      }
+    }
+  }
+}

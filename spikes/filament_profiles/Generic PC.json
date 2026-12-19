@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "name": "Generic PC",
+  "kind": "filament",
+  "inherits": null,
+  "values": {
+    "nozzle_temp_c": 280.0,
+    "nozzle_temp_initial_layer_c": 270.0,
+    "bed_temp_c": 100.0,
+    "bed_temp_initial_layer_c": 100.0,
+    "flow_ratio": 0.94,
+    "max_volumetric_speed_mm3_s": 16.0,
+    "filament_diameter_mm": 1.75,
+    "filament_density_g_cm3": 1.2,
+    "fan_min_speed_pct": 10.0,
+    "fan_max_speed_pct": 20.0,
+    "fan_off_first_layers": 3,
+    "fan_cooling_layer_time_s": 30.0,
+    "slow_down_layer_time_s": 2.0,
+    "slow_down_min_speed_mm_s": 20.0
+  },
+  "extensions": {
+    "anticline_notes": "Nozzle: Bambu PC datasheet range 260-280 C and OrcaSlicer f147b6f Generic PC @BBL A1 (280/270). Density 1.20 g/cm3 from Bambu PC datasheet V2 (secondary copy; slicer generic says 1.04). Bed 100 C from Orca A1 profile (datasheet 90-110 C with glue). Needs drying 80 C 8 h, enclosure."
+  }
+}

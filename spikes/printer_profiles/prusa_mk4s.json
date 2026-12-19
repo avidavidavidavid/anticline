@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "id": "prusa_mk4s",
+  "name": "Original Prusa MK4S",
+  "kinematics": "bed_slinger",
+  "build_volume": {
+    "x_mm": 250,
+    "y_mm": 210,
+    "z_mm": 220
+  },
+  "bed": {
+    "max_temp_c": 120.0
+  },
+  "axes": [
+    {
+      "name": "x",
+      "travel_min_mm": 0.0,
+      "travel_max_mm": 250,
+      "max_speed_mm_s": 300,
+      "max_accel_mm_s2": 4000,
+      "max_jerk_mm_s": 8
+    },
+    {
+      "name": "y",
+      "travel_min_mm": 0.0,
+      "travel_max_mm": 210,
+      "max_speed_mm_s": 300,
+      "max_accel_mm_s2": 4000,
+      "max_jerk_mm_s": 8
+    },
+    {
+      "name": "z",
+      "travel_min_mm": 0.0,
+      "travel_max_mm": 220,
+      "max_speed_mm_s": 40,
+      "max_accel_mm_s2": 200,
+      "max_jerk_mm_s": 2
+    },
+    {
+      "name": "e",
+      "max_speed_mm_s": 100,
+      "max_accel_mm_s2": 2500,
+      "max_jerk_mm_s": 10
+    }
+  ],
+  "toolheads": [
+    {
+      "type": "extruder",
+      "name": "T0",
+      "nozzle_diameter_mm": 0.4,
+      "nozzle_height_mm": 3.0,
+      "max_nozzle_temp_c": 290.0,
+      "clearance": {
+        "radius_mm": 45.0,
+        "height_to_rod_mm": 14.0,
+        "dist_to_rod_mm": 45.0,
+        "relief_angle_deg": 10.0,
+        "relief_margin_deg": 0.5,
+        "cone_start_radius_mm": 0.3,
+        "measured": false
+      }
+    }
+  ],
+  "layer_height": {
+    "min_mm": 0.07,
+    "max_mm": 0.3
+  },
+  "plates": [
+    {
+      "name": "satin_steel_sheet",
+      "label": "Satin powder-coated steel sheet"
+    },
+    {
+      "name": "textured_steel_sheet",
+      "label": "Textured powder-coated steel sheet"
+    }
+  ],
+  "keepouts": [],
+  "io": [],
+  "post_processor": {
+    "dialect": "bambu_marlin"
+  },
+  "extensions": {
+    "anticline_notes": "UNTESTED (collected 2026-12-15, no caliper measurements). PrusaSlicer 'Original Prusa MK4 Input Shaper 0.4 nozzle' section (feedrate 300, accel 4000, jerk 8; junction deviation 0.01 is the real limiter). Clearance: Orca radius 45, height to rod 14. Prusa/Marlin 2 (Buddy firmware): needs a new post-processor dialect; bambu_marlin used as the closest (Marlin-based, M73 progress). PrusaSlicer start/end G-code uses M862.x, M900 and M84; none of that is Bambu-specific. Sources: motion limits, build volume, layer heights and clearance radius / height to rod from PrusaSlicer-settings-prusa-fff 7c4bfbc9af1e14d30150c042578b7d6687f1472f PrusaResearch/2.5.19.ini (numbers only). nozzle_height_mm 3.0 is a placeholder (not measured). Clearance relief_angle_deg 10 and cone_start_radius_mm 0.3 are conservative placeholders (measured: false), so the export gate refuses non-planar moves until measured. Details: docs/research/printer-profiles.md."
+  }
+}

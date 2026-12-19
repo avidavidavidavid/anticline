@@ -1,0 +1,54 @@
+#!/bin/sh
+# Anticline pre-commit hook: lint, format, types and fast tests, using only the
+# locked tools in .venv (no hook code is downloaded, unlike the pre-commit framework).
+# Enable once per clone:   git config core.hooksPath .githooks
+# Skip in an emergency:    git commit --no-verify   (say why in the commit message)
+
+# Every staged path, including deletions, with non-ASCII names left unquoted.
+staged=$(git -c core.quotePath=false diff --cached --name-only)
+[ -z "$staged" ] && exit 0
+
+# Skip only when EVERY staged path is documentation (an allow-list). Models,
+# configs, deletions and the hook itself all go through the checks.
+if ! printf '%s\n' "$staged" | grep -qvE '^docs/|\.md$|^LICENSE$'; then
+    exit 0
+fi
+
+# The checks run on the working tree, so it must match what is being committed.
+# spikes/ is excluded from ruff, mypy and pytest, so changes there can't skew the checks.
+unstaged=$(git -c core.quotePath=false diff --name-only | grep -E '\.(py|pyi|toml)$|^uv\.lock$|^3d_models/' | grep -vE '^spikes/')
+untracked=$(git -c core.quotePath=false ls-files --others --exclude-standard | grep -E '\.(py|pyi|toml)$' | grep -vE '^spikes/')
+if [ -n "$unstaged$untracked" ]; then
+    echo "pre-commit: these unstaged/untracked files would be checked instead of the commit:" >&2
+    printf '%s\n%s\n' "$unstaged" "$untracked" | sed '/^$/d; s/^/  /' >&2
+    echo "Stage them, stash them (git stash --keep-index -u), or commit with --no-verify." >&2
+    exit 1
+fi
+
+# Find uv: PATH first, then winget's per-user locations (GUI git clients may lack PATH).
+UV=""
+if command -v uv >/dev/null 2>&1; then
+    UV=uv
+else
+    base=$(cygpath -u "$LOCALAPPDATA" 2>/dev/null)
+    for candidate in "$base"/Microsoft/WinGet/Links/uv.exe "$base"/Microsoft/WinGet/Packages/astral-sh.uv_*/uv.exe; do
+        if [ -x "$candidate" ]; then UV=$candidate; break; fi
+    done
+fi
+if [ -z "$UV" ]; then
+    echo "pre-commit: 'uv' not found (restart the terminal/VS Code after installing uv)" >&2
+    exit 1
+fi
+
+set -e
+check() { echo "pre-commit: $*"; "$UV" run --locked "$@"; }   # --locked: fail if uv.lock is stale
+
+check ruff check .
+check ruff format --check .
+check mypy
+check pytest -q -m "not slow"
+
+# Dependency changes get a vulnerability scan (needs network).
+if printf '%s\n' "$staged" | grep -qE '^uv\.lock$|^pyproject\.toml$'; then
+    check pip-audit --progress-spinner off
+fi

@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "id": "qidi_plus4",
+  "name": "Qidi Plus 4",
+  "kinematics": "corexy",
+  "build_volume": { "x_mm": 305.0, "y_mm": 305.0, "z_mm": 280.0 },
+  "bed": { "max_temp_c": 120.0 },
+  "axes": [
+    { "name": "x", "travel_min_mm": -1.5, "travel_max_mm": 307.0, "max_speed_mm_s": 600.0, "max_accel_mm_s2": 20000.0, "max_jerk_mm_s": 9.0 },
+    { "name": "y", "travel_min_mm": -2.0, "travel_max_mm": 325.0, "max_speed_mm_s": 600.0, "max_accel_mm_s2": 20000.0, "max_jerk_mm_s": 9.0 },
+    { "name": "z", "travel_min_mm": -4.0, "travel_max_mm": 280.0, "max_speed_mm_s": 20.0, "max_accel_mm_s2": 500.0, "max_jerk_mm_s": 3.0 },
+    { "name": "e", "max_speed_mm_s": 30.0, "max_accel_mm_s2": 5000.0, "max_jerk_mm_s": 2.5 }
+  ],
+  "toolheads": [
+    {
+      "type": "extruder",
+      "name": "T0",
+      "nozzle_diameter_mm": 0.4,
+      "nozzle_height_mm": 3.0,
+      "max_nozzle_temp_c": 370.0,
+      "clearance": {
+        "radius_mm": 40.0, "height_to_rod_mm": 30.0, "dist_to_rod_mm": 30.0,
+        "relief_angle_deg": 17.0, "relief_margin_deg": 0.5, "cone_start_radius_mm": 1.5, "measured": false
+      }
+    }
+  ],
+  "layer_height": { "min_mm": 0.08, "max_mm": 0.28 },
+  "plates": [
+    { "name": "textured_pei", "label": "Textured PEI plate" }
+  ],
+  "keepouts": [
+    { "name": "rear_left_exclude", "min_mm": [0.0, 302.0, 0.0], "max_mm": [35.0, 305.0, 280.0] },
+    { "name": "front_right_exclude", "min_mm": [293.0, 0.0, 0.0], "max_mm": [305.0, 20.0, 280.0] },
+    { "name": "purge_line", "min_mm": [10.0, 0.0, 0.0], "max_mm": [295.0, 8.0, 1.0] }
+  ],
+  "io": [],
+  "post_processor": { "dialect": "klipper" },
+  "extensions": {
+    "anticline_notes": "Qidi Plus 4 (Klipper + Moonraker), added 2026-12-11. Limits from the owner's live Klipper config (docs/research/qidi-plus4.md); build volume, plate and keep-out boxes from QIDI Studio's X-Plus 4 profile at commit 403b619d (docs/research/qidi-plus4-slicer-profile.md; AGPL-3.0, numbers only). Owner measured: nozzle-tip flat radius 1.5 mm, tip to heater block 3 mm, tip to gantry 30 mm. ASSUMED (measured: false): relief_angle_deg 17 is an estimate (owner, 2026-12-12: the right-hand cylinder and the ducts are about 4 mm above the tip; atan(4 / (14 - 1.5)) is about 17.7 deg on the worst, right-hand side) and radius_mm 40 is a placeholder, so the export gate refuses non-planar moves on this machine until measured. Owner decisions 2026-12-11: start with QIDI's PRINT_START macro plus a long two-pass front purge (keep-out purge_line), no filament unload at the end, QIDI's two real bed_exclude_area boxes as keep-outs."
+  }
+}

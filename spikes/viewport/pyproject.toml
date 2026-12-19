@@ -1,0 +1,13 @@
+[project]
+name = "viewport-spike"
+version = "0.1.0"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "cadquery-ocp-novtk==8.0.1.1.0",
+    "numpy==2.5.5",
+    "pygfx==0.18.0",
+    "pyinstaller==6.22.3",
+    "pyside6-essentials==6.12.1",
+    "rendercanvas==3.1.0",
+    "wgpu==0.33.0",
+]

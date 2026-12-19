@@ -1,0 +1,120 @@
+"""Application entry point: ``uv run anticline`` or ``python -m anticline``.
+
+Context:
+    Creates the Qt application with the dark theme, picks the GPU, loads configs and
+    the start-up models, opens the main window and runs the rendercanvas event loop
+    (ADR-0003). ``--smoke SECONDS`` opens the window and quits after that long, for
+    automated launch checks.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+from PySide6 import QtCore, QtWidgets
+from rendercanvas.qt import loop
+
+from anticline import __version__
+from anticline.core.debuglog import setup_logging
+from anticline.core.paths import local_data_dir, user_data_dir
+from anticline.core.session_dir import sweep_stale_sessions
+from anticline.ui.assets import app_icon
+from anticline.ui.presets_ui import warn
+from anticline.ui.startup import load_startup
+from anticline.ui.theme import stylesheet
+from anticline.ui.viewport import select_gpu
+from anticline.ui.window import MainWindow
+
+log = logging.getLogger(__name__)
+
+
+def parse_args(argv: Sequence[str]) -> argparse.Namespace:
+    """Parse command-line options."""
+    parser = argparse.ArgumentParser(
+        prog="anticline",
+        description="Anticline non-planar slicer: starts the app.",
+        epilog="Command line, without the UI: anticline slice --help",
+    )
+    parser.add_argument("--version", action="version", version=f"Anticline {__version__}")
+    parser.add_argument("--no-models", action="store_true", help="start with an empty plate")
+    parser.add_argument(
+        "--smoke",
+        type=float,
+        metavar="SECONDS",
+        help="quit automatically after SECONDS (launch check)",
+    )
+    parser.add_argument(
+        "--screenshot",
+        type=Path,
+        metavar="PNG",
+        help="with --smoke: save the window, as shown on screen, just before quitting",
+    )
+    return parser.parse_args(argv)
+
+
+def grab_screen_region(window: QtWidgets.QWidget, path: Path) -> bool:
+    """Save the window's on-screen pixels (the native viewport included) as a PNG.
+
+    Context:
+        ``QWidget.grab`` cannot see the screen-present canvas (ADR-0003), so this reads
+        the screen instead. Used by ``--smoke --screenshot`` for launch checks.
+
+    Returns:
+        True if the image was written.
+    """
+    screen = window.screen()
+    top_left = window.mapToGlobal(QtCore.QPoint(0, 0))
+    pixmap = screen.grabWindow(0, top_left.x(), top_left.y(), window.width(), window.height())
+    return pixmap.save(str(path), "PNG")
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the Anticline UI.
+
+    Args:
+        argv: Command-line arguments without the program name; defaults to ``sys.argv[1:]``.
+
+    Returns:
+        The process exit code.
+    """
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    # Console at INFO as before, plus the background debug log (owner, 2026-12-06).
+    setup_logging(local_data_dir() / "logs")  # not roaming (audit F10)
+    log.info("Anticline %s starting", __version__)
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([sys.argv[0]])
+    if not isinstance(app, QtWidgets.QApplication):
+        raise RuntimeError("a QCoreApplication without widgets is already running")
+    app.setApplicationName("Anticline")
+    app.setStyleSheet(stylesheet())
+    app.setWindowIcon(app_icon())
+    gpu = select_gpu()
+    swept = sweep_stale_sessions()  # temp folders left by runs that crashed (SEC-020)
+    if swept:
+        log.info("removed %d leftover session folder(s)", len(swept))
+    startup = load_startup(user_data_dir(), with_models=not args.no_models)
+    window = MainWindow(startup, gpu, preload_toolhead=True)
+    window.resize(1440, 900)  # the size it returns to when un-maximized
+    window.showMaximized()  # owner (2026-12-06): it opened small, in a corner
+    for message in startup.warnings:
+        log.warning("%s", message)
+    if startup.warnings:
+        QtCore.QTimer.singleShot(
+            0,
+            # Plain text: warnings quote file contents such as preset names (SEC-011).
+            lambda: warn(window, "Anticline", "\n\n".join(startup.warnings)),
+        )
+    if args.smoke is not None:
+        close_ms = int(args.smoke * 1000)
+        if args.screenshot is not None:
+            shot: Path = args.screenshot
+            QtCore.QTimer.singleShot(
+                max(close_ms - 300, 0),
+                lambda: log.info("screenshot saved: %s", grab_screen_region(window, shot)),
+            )
+        QtCore.QTimer.singleShot(close_ms, window.close)
+    loop.run()
+    return 0

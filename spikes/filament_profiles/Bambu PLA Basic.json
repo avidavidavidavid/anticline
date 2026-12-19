@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "name": "Bambu PLA Basic",
+  "kind": "filament",
+  "inherits": null,
+  "values": {
+    "nozzle_temp_c": 220.0,
+    "nozzle_temp_initial_layer_c": 220.0,
+    "bed_temp_c": 65.0,
+    "bed_temp_initial_layer_c": 65.0,
+    "flow_ratio": 0.98,
+    "max_volumetric_speed_mm3_s": 21.0,
+    "filament_diameter_mm": 1.75,
+    "filament_density_g_cm3": 1.24,
+    "fan_min_speed_pct": 60.0,
+    "fan_max_speed_pct": 80.0,
+    "fan_off_first_layers": 1,
+    "fan_cooling_layer_time_s": 80.0,
+    "slow_down_layer_time_s": 6.0,
+    "slow_down_min_speed_mm_s": 20.0
+  },
+  "extensions": {
+    "anticline_notes": "Density 1.24 g/cm3 and 190-230 C from Bambu PLA Basic datasheet (slicer says 1.26). Textured PEI bed 65 C, flow, volumetric speed, fan, layer times: OrcaSlicer f147b6f Bambu PLA Basic @BBL A1M (resolved). Datasheet bed 35-45 C is for cool plate."
+  }
+}

@@ -1,0 +1,72 @@
+# --- Python / uv ---
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.pyright/
+.hypothesis/
+.benchmarks/
+.coverage
+htmlcov/
+
+# --- Build / packaging (PyInstaller, maturin) ---
+build/
+dist/
+target/
+
+# --- CAD temp/lock/backup files (SolidWorks creates these while a file is open) ---
+~$*
+~*
+Backup of *
+*.bak
+*.tmp
+*.swp
+
+# --- Generated outputs (keep golden test files under tests/) ---
+/out/
+*.gcode
+# Project files saved while testing (owner, 2026-12-05)
+*.anticline
+*.gcode.3mf
+!tests/**/*.gcode
+!tests/**/*.gcode.3mf
+# The built-in G-code templates are source files, not outputs.
+!src/anticline/post/builtin/**/*.gcode
+
+# --- Editors / OS ---
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Full A1 mini CAD (owner keeps it locally; only the separated printhead is used)
+3d_models/Bambu Labs A1 Mini.SLDASM
+3d_models/Bambu Labs A1 Mini.SLDPRT
+
+# Owner's result photos and screenshots: local research only (owner, 2026-12-06)
+docs/research/pictures of results/
+docs/test-prints/pictures of results/
+docs/research/flow_rate_and_extrusion_tests.xlsx
+
+# Owner's local copies of a copyrighted paper (2026-12-07): never committed.
+docs/research/*Wave-inspired path-planning*
+# Agent harness files (2026-12-07).
+.aider*
+3d_models/wedge_test.SLDPRT
+3d_models/wedge_test.STEP
+3d_models/Bambu-A1-mini-3d-model-shortcut.lnk
+
+.gitignore
+
+# Print-head CAD derived from a vendor model: not redistributable, never commit.
+3d_models/Bambu Labs A1 Mini*.STEP
+
+# Maintainer-local working notes: task specs for agents and internal reviews (2026-12-19)
+docs/tasks/
+docs/reviews/

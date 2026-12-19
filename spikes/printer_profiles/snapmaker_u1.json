@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "id": "snapmaker_u1",
+  "name": "Snapmaker U1 (tool 1)",
+  "kinematics": "corexy",
+  "build_volume": {
+    "x_mm": 270.0,
+    "y_mm": 270.0,
+    "z_mm": 270.0
+  },
+  "bed": {
+    "max_temp_c": 100.0
+  },
+  "axes": [
+    {
+      "name": "x",
+      "travel_min_mm": 0.0,
+      "travel_max_mm": 270.5,
+      "max_speed_mm_s": 500.0,
+      "max_accel_mm_s2": 20000.0,
+      "max_jerk_mm_s": 9.0
+    },
+    {
+      "name": "y",
+      "travel_min_mm": 0.0,
+      "travel_max_mm": 271.0,
+      "max_speed_mm_s": 500.0,
+      "max_accel_mm_s2": 20000.0,
+      "max_jerk_mm_s": 9.0
+    },
+    {
+      "name": "z",
+      "travel_min_mm": 0.0,
+      "travel_max_mm": 270.0,
+      "max_speed_mm_s": 20.0,
+      "max_accel_mm_s2": 500.0,
+      "max_jerk_mm_s": 3.0
+    },
+    {
+      "name": "e",
+      "max_speed_mm_s": 30.0,
+      "max_accel_mm_s2": 5000.0,
+      "max_jerk_mm_s": 2.5
+    }
+  ],
+  "toolheads": [
+    {
+      "type": "extruder",
+      "name": "T0",
+      "nozzle_diameter_mm": 0.4,
+      "nozzle_height_mm": 3.0,
+      "max_nozzle_temp_c": 300.0,
+      "clearance": {
+        "radius_mm": 72.5,
+        "height_to_rod_mm": 26.0,
+        "dist_to_rod_mm": 41.2,
+        "relief_angle_deg": 10.0,
+        "relief_margin_deg": 0.5,
+        "cone_start_radius_mm": 0.3,
+        "measured": false
+      }
+    }
+  ],
+  "layer_height": {
+    "min_mm": 0.08,
+    "max_mm": 0.32
+  },
+  "plates": [
+    {
+      "name": "textured_pei",
+      "label": "Textured PEI plate"
+    }
+  ],
+  "keepouts": [],
+  "io": [],
+  "post_processor": {
+    "dialect": "klipper"
+  },
+  "extensions": {
+    "anticline_notes": "UNTESTED (collected 2026-12-15, no caliper measurements). Four-toolhead tool changer; only one toolhead (T0) is described, tool offsets and the other three are not. Klipper, Snapmaker's own macros: needs its own start/end template (the klipper dialect assumes Qidi PRINT_START). Nozzle 300 C, bed 100 C, 270^3 mm and 20000 mm/s2 are from https://www.snapmaker.com/snapmaker-u1/specs. Orca printable_area is offset 0.5 / 1 mm; travel max keeps that offset (min widened to 0 so the build box fits). Orca layer max is 0.32. Sources: motion limits, build volume, layer heights and clearance radius / height to rod from OrcaSlicer 35bfd268906225eca4db0d3c9f85e8cb27a89b50 (AGPL-3.0, numbers only). nozzle_height_mm 3.0 is a placeholder (not measured). Clearance relief_angle_deg 10 and cone_start_radius_mm 0.3 are conservative placeholders (measured: false), so the export gate refuses non-planar moves until measured. Details: docs/research/printer-profiles.md."
+  }
+}

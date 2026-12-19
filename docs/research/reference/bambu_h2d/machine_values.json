@@ -1,0 +1,933 @@
+{
+  "_note": "Resolved BambuStudio H2D 0.4 nozzle machine values (leaf, then base, then fdm_machine_common; first definition wins). Tag v02.09.02.62.",
+  "values": {
+    "nozzle_diameter": {
+      "value": [
+        "0.4",
+        "0.4"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "printer_model": {
+      "value": "Bambu Lab H2D",
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "farthest_point_timelapse": {
+      "value": "1",
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "printer_variant": {
+      "value": "0.4",
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "deretraction_speed": {
+      "value": [
+        "30",
+        "30",
+        "30",
+        "30",
+        "30",
+        "30",
+        "30"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "deretract_speed_extruder_change": {
+      "value": [
+        "15",
+        "15",
+        "15",
+        "15",
+        "15",
+        "15",
+        "15"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "extruder_clearance_height_to_lid": {
+      "value": "201",
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "extruder_clearance_height_to_rod": {
+      "value": "47.4",
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "extruder_clearance_max_radius": {
+      "value": "96",
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "extruder_clearance_dist_to_rod": {
+      "value": "50",
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "enable_long_retraction_when_cut": {
+      "value": [
+        "2"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "enable_pre_heating": {
+      "value": "1",
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "extruder_height_gap": {
+      "value": "5",
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "extruder_clearance_radius": {
+      "value": "49",
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "extruder_printable_area": {
+      "value": [
+        "0x0,325x0,325x320,0x320",
+        "25x0,350x0,350x320,25x320"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "extruder_variant_list": {
+      "value": [
+        "Direct Drive Standard,Direct Drive High Flow,Direct Drive E3D High Flow",
+        "Direct Drive Standard,Direct Drive High Flow,Direct Drive TPU High Flow,Direct Drive E3D High Flow"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "fan_direction": {
+      "value": "left",
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "hotend_cooling_rate": {
+      "value": [
+        "2",
+        "2",
+        "2",
+        "2",
+        "2",
+        "2",
+        "2"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "hotend_cooling_rate_on_rack": {
+      "value": [
+        "2",
+        "2",
+        "2",
+        "2",
+        "2",
+        "2",
+        "2"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "hotend_heating_rate": {
+      "value": [
+        "3.6",
+        "3.6",
+        "3.6",
+        "3.6",
+        "3.6",
+        "3.6",
+        "3.6"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "long_retractions_when_cut": {
+      "value": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "machine_load_filament_time": {
+      "value": "26",
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "machine_max_acceleration_e": {
+      "value": [
+        "5000",
+        "5000",
+        "5000",
+        "5000",
+        "5000",
+        "5000",
+        "5000",
+        "5000",
+        "5000",
+        "5000",
+        "5000",
+        "5000",
+        "5000",
+        "5000"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "machine_max_acceleration_extruding": {
+      "value": [
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "machine_max_acceleration_retracting": {
+      "value": [
+        "5000",
+        "5000",
+        "5000",
+        "5000",
+        "5000",
+        "5000",
+        "5000",
+        "5000",
+        "5000",
+        "5000",
+        "5000",
+        "5000",
+        "5000",
+        "5000"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "machine_max_acceleration_x": {
+      "value": [
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "machine_max_acceleration_y": {
+      "value": [
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000",
+        "20000"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "machine_max_acceleration_z": {
+      "value": [
+        "500",
+        "500",
+        "500",
+        "500",
+        "500",
+        "500",
+        "500",
+        "500",
+        "500",
+        "500",
+        "500",
+        "500",
+        "500",
+        "500"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "machine_max_jerk_e": {
+      "value": [
+        "2.5",
+        "2.5",
+        "2.5",
+        "2.5",
+        "2.5",
+        "2.5",
+        "2.5",
+        "2.5",
+        "2.5",
+        "2.5",
+        "2.5",
+        "2.5",
+        "2.5",
+        "2.5"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "machine_max_jerk_x": {
+      "value": [
+        "9",
+        "9",
+        "9",
+        "9",
+        "9",
+        "9",
+        "9",
+        "9",
+        "9",
+        "9",
+        "9",
+        "9",
+        "9",
+        "9"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "machine_max_jerk_y": {
+      "value": [
+        "9",
+        "9",
+        "9",
+        "9",
+        "9",
+        "9",
+        "9",
+        "9",
+        "9",
+        "9",
+        "9",
+        "9",
+        "9",
+        "9"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "machine_max_jerk_z": {
+      "value": [
+        "3",
+        "3",
+        "3",
+        "3",
+        "3",
+        "3",
+        "3",
+        "3",
+        "3",
+        "3",
+        "3",
+        "3",
+        "3",
+        "3"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "machine_max_speed_e": {
+      "value": [
+        "50",
+        "50",
+        "50",
+        "50",
+        "50",
+        "50",
+        "50",
+        "50",
+        "50",
+        "50",
+        "50",
+        "50",
+        "50",
+        "50"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "machine_max_speed_x": {
+      "value": [
+        "1000",
+        "1000",
+        "1000",
+        "1000",
+        "1000",
+        "1000",
+        "1000",
+        "1000",
+        "1000",
+        "1000",
+        "1000",
+        "1000",
+        "1000",
+        "1000"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "machine_max_speed_y": {
+      "value": [
+        "1000",
+        "1000",
+        "1000",
+        "1000",
+        "1000",
+        "1000",
+        "1000",
+        "1000",
+        "1000",
+        "1000",
+        "1000",
+        "1000",
+        "1000",
+        "1000"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "machine_max_speed_z": {
+      "value": [
+        "30",
+        "30",
+        "30",
+        "30",
+        "30",
+        "30",
+        "30",
+        "30",
+        "30",
+        "30",
+        "30",
+        "30",
+        "30",
+        "30"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "machine_switch_extruder_time": {
+      "value": "5.6",
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "machine_unload_filament_time": {
+      "value": "26",
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "master_extruder_id": {
+      "value": "2",
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "machine_max_acceleration_travel": {
+      "value": [
+        "9000",
+        "9000",
+        "9000",
+        "9000",
+        "9000",
+        "9000",
+        "9000",
+        "9000",
+        "9000",
+        "9000",
+        "9000",
+        "9000",
+        "9000",
+        "9000"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "nozzle_flush_dataset": {
+      "value": [
+        "1",
+        "2",
+        "2",
+        "1",
+        "2",
+        "2",
+        "2"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "nozzle_volume": {
+      "value": [
+        "130",
+        "133",
+        "133",
+        "145",
+        "148",
+        "148",
+        "148"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "printable_area": {
+      "value": [
+        "0x0",
+        "350x0",
+        "350x320",
+        "0x320"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "printer_extruder_id": {
+      "value": [
+        "1",
+        "1",
+        "1",
+        "2",
+        "2",
+        "2",
+        "2"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "printer_extruder_variant": {
+      "value": [
+        "Direct Drive Standard",
+        "Direct Drive High Flow",
+        "Direct Drive E3D High Flow",
+        "Direct Drive Standard",
+        "Direct Drive High Flow",
+        "Direct Drive TPU High Flow",
+        "Direct Drive E3D High Flow"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "retract_before_wipe": {
+      "value": [
+        "0%",
+        "0%",
+        "0%",
+        "0%",
+        "0%",
+        "0%",
+        "0%"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "retract_length_toolchange": {
+      "value": [
+        "2",
+        "2",
+        "2",
+        "2",
+        "2",
+        "2",
+        "2"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "retract_restart_extra": {
+      "value": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "retract_restart_extra_toolchange": {
+      "value": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "retract_when_changing_layer": {
+      "value": [
+        "1",
+        "1",
+        "1",
+        "1",
+        "1",
+        "1",
+        "1"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "retraction_distances_when_cut": {
+      "value": [
+        "10",
+        "10",
+        "10",
+        "10",
+        "10",
+        "10",
+        "10"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "retraction_length": {
+      "value": [
+        "0.8",
+        "0.8",
+        "0.8",
+        "0.8",
+        "0.8",
+        "0.8",
+        "0.8"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "retraction_minimum_travel": {
+      "value": [
+        "1",
+        "1",
+        "1",
+        "1",
+        "1",
+        "1",
+        "1"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "retraction_speed": {
+      "value": [
+        "30",
+        "30",
+        "30",
+        "30",
+        "30",
+        "30",
+        "30"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "retract_lift_above": {
+      "value": [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "retract_lift_below": {
+      "value": [
+        "319",
+        "319",
+        "319",
+        "319",
+        "319",
+        "319",
+        "319"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "support_cooling_filter": {
+      "value": "1",
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "support_chamber_temp_control": {
+      "value": "1",
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "support_object_skip_flush": {
+      "value": "0",
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "wipe": {
+      "value": [
+        "1",
+        "1",
+        "1",
+        "1",
+        "1",
+        "1",
+        "1"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "wrapping_exclude_area": {
+      "value": [
+        "145x310",
+        "256x310",
+        "256x326",
+        "145x326"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "wipe_distance": {
+      "value": [
+        "2",
+        "2",
+        "2",
+        "2",
+        "2",
+        "2",
+        "2"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "z_hop": {
+      "value": [
+        "0.4",
+        "0.4",
+        "0.4",
+        "0.4",
+        "0.4",
+        "0.4",
+        "0.4"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "z_hop_types": {
+      "value": [
+        "Auto Lift",
+        "Auto Lift",
+        "Auto Lift",
+        "Auto Lift",
+        "Auto Lift",
+        "Auto Lift",
+        "Auto Lift"
+      ],
+      "from": "Bambu Lab H2D 0.4 nozzle.json"
+    },
+    "best_object_pos": {
+      "value": "0.3x0.5",
+      "from": "fdm_bbl_3dp_002_common.json"
+    },
+    "bed_exclude_area": {
+      "value": [],
+      "from": "fdm_bbl_3dp_002_common.json"
+    },
+    "bed_temperature_formula": {
+      "value": "by_highest_temp",
+      "from": "fdm_bbl_3dp_002_common.json"
+    },
+    "default_filament_profile": {
+      "value": [
+        "Bambu PLA Basic @BBL H2D"
+      ],
+      "from": "fdm_bbl_3dp_002_common.json"
+    },
+    "default_nozzle_volume_type": {
+      "value": [
+        "Standard",
+        "Standard"
+      ],
+      "from": "fdm_bbl_3dp_002_common.json"
+    },
+    "default_print_profile": {
+      "value": "0.20mm Standard @BBL H2D",
+      "from": "fdm_bbl_3dp_002_common.json"
+    },
+    "extruder_colour": {
+      "value": [
+        "#018001",
+        "#018001"
+      ],
+      "from": "fdm_bbl_3dp_002_common.json"
+    },
+    "extruder_offset": {
+      "value": [
+        "0x0",
+        "0x0"
+      ],
+      "from": "fdm_bbl_3dp_002_common.json"
+    },
+    "extruder_printable_height": {
+      "value": [
+        "320",
+        "325"
+      ],
+      "from": "fdm_bbl_3dp_002_common.json"
+    },
+    "extruder_type": {
+      "value": [
+        "Direct Drive",
+        "Direct Drive"
+      ],
+      "from": "fdm_bbl_3dp_002_common.json"
+    },
+    "grab_length": {
+      "value": [
+        "0",
+        "0"
+      ],
+      "from": "fdm_bbl_3dp_002_common.json"
+    },
+    "extruder_max_nozzle_count": {
+      "value": [
+        "1",
+        "1"
+      ],
+      "from": "fdm_bbl_3dp_002_common.json"
+    },
+    "head_wrap_detect_zone": {
+      "value": [],
+      "from": "fdm_bbl_3dp_002_common.json"
+    },
+    "machine_min_extruding_rate": {
+      "value": [
+        "0",
+        "0"
+      ],
+      "from": "fdm_bbl_3dp_002_common.json"
+    },
+    "machine_min_travel_rate": {
+      "value": [
+        "0",
+        "0"
+      ],
+      "from": "fdm_bbl_3dp_002_common.json"
+    },
+    "max_layer_height": {
+      "value": [
+        "0.28",
+        "0.28"
+      ],
+      "from": "fdm_bbl_3dp_002_common.json"
+    },
+    "min_layer_height": {
+      "value": [
+        "0.08",
+        "0.08"
+      ],
+      "from": "fdm_bbl_3dp_002_common.json"
+    },
+    "physical_extruder_map": {
+      "value": [
+        "1",
+        "0"
+      ],
+      "from": "fdm_bbl_3dp_002_common.json"
+    },
+    "printable_height": {
+      "value": "325",
+      "from": "fdm_bbl_3dp_002_common.json"
+    },
+    "machine_pause_gcode": {
+      "value": "M400 U1",
+      "from": "fdm_bbl_3dp_002_common.json"
+    },
+    "auxiliary_fan": {
+      "value": "1",
+      "from": "fdm_machine_common.json"
+    },
+    "default_wipe_tower_pos": {
+      "value": "0.644x0.977",
+      "from": "fdm_machine_common.json"
+    },
+    "gcode_flavor": {
+      "value": "marlin",
+      "from": "fdm_machine_common.json"
+    },
+    "group_algo_with_time": {
+      "value": "0",
+      "from": "fdm_machine_common.json"
+    },
+    "handle_hotend_as_extruder": {
+      "value": "0",
+      "from": "fdm_machine_common.json"
+    },
+    "machine_max_force_Y": {
+      "value": "0",
+      "from": "fdm_machine_common.json"
+    },
+    "machine_bed_mass_Y": {
+      "value": "0",
+      "from": "fdm_machine_common.json"
+    },
+    "machine_max_printed_mass": {
+      "value": "0",
+      "from": "fdm_machine_common.json"
+    },
+    "machine_prepare_compensation_time": {
+      "value": "260",
+      "from": "fdm_machine_common.json"
+    },
+    "machine_hotend_change_time": {
+      "value": "0",
+      "from": "fdm_machine_common.json"
+    },
+    "nozzle_height": {
+      "value": "4",
+      "from": "fdm_machine_common.json"
+    },
+    "print_in_clockwise": {
+      "value": "0",
+      "from": "fdm_machine_common.json"
+    },
+    "printer_settings_id": {
+      "value": "",
+      "from": "fdm_machine_common.json"
+    },
+    "printer_structure": {
+      "value": "corexy",
+      "from": "fdm_machine_common.json"
+    },
+    "printer_technology": {
+      "value": "FFF",
+      "from": "fdm_machine_common.json"
+    },
+    "scan_first_layer": {
+      "value": "0",
+      "from": "fdm_machine_common.json"
+    },
+    "silent_mode": {
+      "value": "0",
+      "from": "fdm_machine_common.json"
+    },
+    "single_extruder_multi_material": {
+      "value": "1",
+      "from": "fdm_machine_common.json"
+    },
+    "support_air_filtration": {
+      "value": "0",
+      "from": "fdm_machine_common.json"
+    },
+    "support_fast_purge_mode": {
+      "value": "0",
+      "from": "fdm_machine_common.json"
+    },
+    "cooling_filter_enabled": {
+      "value": "0",
+      "from": "fdm_machine_common.json"
+    },
+    "machine_model.nozzle_diameter": {
+      "value": "0.4;0.2;0.6;0.8",
+      "from": "Bambu Lab H2D.json"
+    },
+    "machine_model.bed_model": {
+      "value": "bbl-3dp-H2D.stl",
+      "from": "Bambu Lab H2D.json"
+    },
+    "machine_model.default_bed_type": {
+      "value": "Textured PEI Plate",
+      "from": "Bambu Lab H2D.json"
+    },
+    "machine_model.not_support_bed_type": {
+      "value": "Cool Plate;3D Effect Plate",
+      "from": "Bambu Lab H2D.json"
+    },
+    "machine_model.model_id": {
+      "value": "O1D",
+      "from": "Bambu Lab H2D.json"
+    },
+    "machine_model.image_bed_type": {
+      "value": "350",
+      "from": "Bambu Lab H2D.json"
+    }
+  }
+}

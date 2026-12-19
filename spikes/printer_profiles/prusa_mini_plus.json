@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "id": "prusa_mini_plus",
+  "name": "Original Prusa MINI+",
+  "kinematics": "bed_slinger",
+  "build_volume": {
+    "x_mm": 180,
+    "y_mm": 180,
+    "z_mm": 180
+  },
+  "bed": {
+    "max_temp_c": 100.0
+  },
+  "axes": [
+    {
+      "name": "x",
+      "travel_min_mm": 0.0,
+      "travel_max_mm": 180,
+      "max_speed_mm_s": 180,
+      "max_accel_mm_s2": 2500,
+      "max_jerk_mm_s": 8
+    },
+    {
+      "name": "y",
+      "travel_min_mm": 0.0,
+      "travel_max_mm": 180,
+      "max_speed_mm_s": 180,
+      "max_accel_mm_s2": 2500,
+      "max_jerk_mm_s": 8
+    },
+    {
+      "name": "z",
+      "travel_min_mm": 0.0,
+      "travel_max_mm": 180,
+      "max_speed_mm_s": 12,
+      "max_accel_mm_s2": 400,
+      "max_jerk_mm_s": 2
+    },
+    {
+      "name": "e",
+      "max_speed_mm_s": 80,
+      "max_accel_mm_s2": 5000,
+      "max_jerk_mm_s": 10
+    }
+  ],
+  "toolheads": [
+    {
+      "type": "extruder",
+      "name": "T0",
+      "nozzle_diameter_mm": 0.4,
+      "nozzle_height_mm": 3.0,
+      "max_nozzle_temp_c": 280.0,
+      "clearance": {
+        "radius_mm": 65.0,
+        "height_to_rod_mm": 36.0,
+        "dist_to_rod_mm": 65.0,
+        "relief_angle_deg": 10.0,
+        "relief_margin_deg": 0.5,
+        "cone_start_radius_mm": 0.3,
+        "measured": false
+      }
+    }
+  ],
+  "layer_height": {
+    "min_mm": 0.07,
+    "max_mm": 0.25
+  },
+  "plates": [
+    {
+      "name": "satin_steel_sheet",
+      "label": "Satin powder-coated steel sheet"
+    },
+    {
+      "name": "textured_steel_sheet",
+      "label": "Textured powder-coated steel sheet"
+    }
+  ],
+  "keepouts": [],
+  "io": [],
+  "post_processor": {
+    "dialect": "bambu_marlin"
+  },
+  "extensions": {
+    "anticline_notes": "UNTESTED (collected 2026-12-15, no caliper measurements). PrusaSlicer 'Original Prusa MINI & MINI+' section. The Input Shaper variant (newer firmware) has higher limits (not recorded). Clearance: Orca radius 65, height to rod 36 (PrusaSlicer: radius 35, height 20). Prusa/Marlin 2 (Buddy firmware): needs a new post-processor dialect; bambu_marlin used as the closest (Marlin-based, M73 progress). PrusaSlicer start/end G-code uses M862.x, M900 and M84; none of that is Bambu-specific. Sources: motion limits, build volume, layer heights and clearance radius / height to rod from PrusaSlicer-settings-prusa-fff 7c4bfbc9af1e14d30150c042578b7d6687f1472f PrusaResearch/2.5.19.ini (numbers only). nozzle_height_mm 3.0 is a placeholder (not measured). Clearance relief_angle_deg 10 and cone_start_radius_mm 0.3 are conservative placeholders (measured: false), so the export gate refuses non-planar moves until measured. Details: docs/research/printer-profiles.md."
+  }
+}

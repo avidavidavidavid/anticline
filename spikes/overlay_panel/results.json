@@ -1,0 +1,212 @@
+{
+  "adapter": "NVIDIA GeForce RTX 3070 (Vulkan)",
+  "vsync": true,
+  "segments": 2000000,
+  "frames_per_phase": 300,
+  "timed_out": false,
+  "elapsed_s": 14.721936464309692,
+  "canvas_physical_size": [
+    2250,
+    1400
+  ],
+  "frame_stats": {
+    "panel_expanded": {
+      "interval": {
+        "n": 300,
+        "median_ms": 8.522849999735627,
+        "p95_ms": 9.993814999779715,
+        "max_ms": 107.44479999993928,
+        "mean_ms": 8.931777333333836
+      },
+      "cpu_scene": {
+        "n": 300,
+        "median_ms": 0.6526499996653001,
+        "p95_ms": 0.9421750004094065,
+        "max_ms": 1.4305000004242174,
+        "mean_ms": 0.6952876666734179
+      },
+      "cpu_overlay": {
+        "n": 300,
+        "median_ms": 7.415949999995064,
+        "p95_ms": 8.725590000130978,
+        "max_ms": 9.909400000651658,
+        "mean_ms": 7.412436000010227
+      }
+    },
+    "panel_collapsed": {
+      "interval": {
+        "n": 300,
+        "median_ms": 8.595950000199082,
+        "p95_ms": 10.03802499990343,
+        "max_ms": 98.69849999995495,
+        "mean_ms": 8.957910999997694
+      },
+      "cpu_scene": {
+        "n": 300,
+        "median_ms": 0.6226499999684165,
+        "p95_ms": 0.8567850005420045,
+        "max_ms": 1.3706999998248648,
+        "mean_ms": 0.6552996666990415
+      },
+      "cpu_overlay": {
+        "n": 300,
+        "median_ms": 7.516649999615765,
+        "p95_ms": 8.86432500005867,
+        "max_ms": 10.014899999987392,
+        "mean_ms": 7.5390339999709495
+      }
+    },
+    "panel_hidden": {
+      "interval": {
+        "n": 300,
+        "median_ms": 8.60004999958619,
+        "p95_ms": 9.812249999959022,
+        "max_ms": 10.779400000501482,
+        "mean_ms": 8.641456333334645
+      },
+      "cpu_scene": {
+        "n": 300,
+        "median_ms": 0.6430499997804873,
+        "p95_ms": 0.8968250001998967,
+        "max_ms": 1.0230999996565515,
+        "mean_ms": 0.68057699999675
+      },
+      "cpu_overlay": {
+        "n": 300,
+        "median_ms": 7.440549999500945,
+        "p95_ms": 8.84840500007158,
+        "max_ms": 9.67670000045473,
+        "mean_ms": 7.531179000015982
+      }
+    },
+    "collapsed_no_fps_overlay": {
+      "interval": {
+        "n": 300,
+        "median_ms": 8.510249999744701,
+        "p95_ms": 9.92636499981927,
+        "max_ms": 13.506100000086008,
+        "mean_ms": 8.607093666666211
+      },
+      "cpu_scene": {
+        "n": 300,
+        "median_ms": 8.105849999992643,
+        "p95_ms": 9.470764999696257,
+        "max_ms": 10.440300000482239,
+        "mean_ms": 8.18742966668348
+      },
+      "cpu_overlay": {
+        "n": 300,
+        "median_ms": 0.000100000761449337,
+        "p95_ms": 0.0002999995558639057,
+        "max_ms": 0.0008999995770864189,
+        "mean_ms": 0.00015733330959240752
+      }
+    }
+  },
+  "geometry": {
+    "screens": [
+      {
+        "name": "Q90A",
+        "dpr": 2.5,
+        "geom": [
+          0,
+          0,
+          1536,
+          864
+        ]
+      }
+    ],
+    "initial": {
+      "ok": true,
+      "qt_delta": [
+        0,
+        0
+      ],
+      "win32_delta_px": [
+        0,
+        0
+      ],
+      "panel_visible": true
+    },
+    "styles": {
+      "panel_exstyle": "0x80080",
+      "panel_toolwindow": true,
+      "panel_appwindow": false,
+      "panel_layered": true,
+      "main_exstyle": "0x100",
+      "main_toolwindow": false,
+      "panel_owner_is_main": true
+    },
+    "alt_tab_candidates_in_process": [
+      "Overlay panel spike"
+    ],
+    "hit_test": {
+      "panel_center": "panel",
+      "panel_transparent_corner_px": "canvas",
+      "panel_inside_edge": "panel",
+      "below_panel": "main",
+      "right_of_panel": "canvas",
+      "collapsed_panel_height_px": 375,
+      "collapsed_area_below_old_content": "canvas"
+    },
+    "keyboard": {
+      "active_window_is_panel": true,
+      "focus_widget_is_spin": true,
+      "spin_text_after_typing_7": "7",
+      "foreground_hwnd_is_panel_or_main": true,
+      "F2_WindowShortcut_fired_with_panel_focus": true,
+      "F3_ApplicationShortcut_fired_with_panel_focus": true,
+      "F2_fired_with_main_focus": true
+    },
+    "tracking": {
+      "move_30_steps_all_tracked_after_processEvents": true,
+      "move_loop_ms": 122.21020000015415,
+      "immediately_after_move_no_events_panel_ok": true,
+      "after_one_processEvents_panel_ok": true,
+      "resize_20_steps_all_tracked": true,
+      "maximised": {
+        "ok": true,
+        "qt_delta": [
+          0,
+          0
+        ],
+        "win32_delta_px": [
+          0,
+          -1
+        ],
+        "panel_visible": true
+      },
+      "maximised_canvas_size": [
+        3840,
+        1985
+      ],
+      "restored": {
+        "ok": true,
+        "qt_delta": [
+          0,
+          0
+        ],
+        "win32_delta_px": [
+          0,
+          0
+        ],
+        "panel_visible": true
+      },
+      "minimised_panel_visible": false,
+      "after_restore_from_minimise": {
+        "ok": true,
+        "qt_delta": [
+          0,
+          0
+        ],
+        "win32_delta_px": [
+          0,
+          0
+        ],
+        "panel_visible": true
+      },
+      "moved_to_other_screen": "only one screen: not testable (manual)",
+      "filter_events_seen": 101
+    }
+  }
+}

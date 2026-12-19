@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "name": "Qidi Plus 4 0.4 nozzle",
+  "kind": "machine",
+  "inherits": null,
+  "values": {},
+  "extensions": {
+    "anticline_notes": "QIDI Studio's X-Plus 4 retraction (0.8 mm at 30 mm/s, 0.4 mm z-hop) equals the catalog defaults, so no values are overridden (docs/research/qidi-plus4-slicer-profile.md)."
+  }
+}

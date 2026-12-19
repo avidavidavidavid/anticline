@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "name": "Generic TPU 95A",
+  "kind": "filament",
+  "inherits": null,
+  "values": {
+    "nozzle_temp_c": 230.0,
+    "nozzle_temp_initial_layer_c": 230.0,
+    "bed_temp_c": 30.0,
+    "bed_temp_initial_layer_c": 30.0,
+    "flow_ratio": 1.0,
+    "max_volumetric_speed_mm3_s": 3.6,
+    "filament_diameter_mm": 1.75,
+    "filament_density_g_cm3": 1.22,
+    "fan_min_speed_pct": 100.0,
+    "fan_max_speed_pct": 100.0,
+    "fan_off_first_layers": 1,
+    "fan_cooling_layer_time_s": 100.0,
+    "slow_down_layer_time_s": 8.0,
+    "slow_down_min_speed_mm_s": 10.0
+  },
+  "extensions": {
+    "anticline_notes": "All values: OrcaSlicer f147b6f BBL/filament Bambu TPU 95A @BBL A1M (resolved). Bambu TPU for AMS datasheet: 220-240 C, bed 30-35 C, 1.26 g/cm3 (different product, so density kept from slicer; unverified for 95A)."
+  }
+}

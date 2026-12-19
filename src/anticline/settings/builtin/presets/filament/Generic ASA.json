@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "name": "Generic ASA",
+  "kind": "filament",
+  "inherits": null,
+  "values": {
+    "nozzle_temp_c": 250.0,
+    "nozzle_temp_initial_layer_c": 250.0,
+    "bed_temp_c": 90.0,
+    "bed_temp_initial_layer_c": 90.0,
+    "chamber_temp_c": 55.0,
+    "fan_min_speed_pct": 10.0,
+    "fan_max_speed_pct": 35.0,
+    "fan_off_first_layers": 3,
+    "flow_ratio": 0.92,
+    "max_volumetric_speed_mm3_s": 17.0,
+    "filament_density_g_cm3": 1.07,
+    "fan_cooling_layer_time_s": 35.0,
+    "slow_down_layer_time_s": 12.0
+  },
+  "extensions": {
+    "anticline_notes": "From QIDI Studio's X 4 series ASA base profile at commit 403b619d (docs/research/qidi-plus4.md, section ASA; AGPL-3.0, numbers only), for a textured PEI plate and a heated chamber (owner, 2026-12-11)."
+  }
+}

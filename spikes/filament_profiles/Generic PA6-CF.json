@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "name": "Generic PA6-CF",
+  "kind": "filament",
+  "inherits": null,
+  "values": {
+    "nozzle_temp_c": 275.0,
+    "nozzle_temp_initial_layer_c": 275.0,
+    "bed_temp_c": 100.0,
+    "bed_temp_initial_layer_c": 100.0,
+    "flow_ratio": 0.96,
+    "max_volumetric_speed_mm3_s": 8.0,
+    "filament_diameter_mm": 1.75,
+    "filament_density_g_cm3": 1.09,
+    "fan_min_speed_pct": 10.0,
+    "fan_max_speed_pct": 30.0,
+    "fan_off_first_layers": 3,
+    "fan_cooling_layer_time_s": 5.0,
+    "slow_down_layer_time_s": 2.0,
+    "slow_down_min_speed_mm_s": 20.0
+  },
+  "extensions": {
+    "anticline_notes": "Slicer values: OrcaSlicer f147b6f BBL/filament Bambu PA6-CF @BBL A1 (resolved; no generic PA6-CF exists, Generic PA-CF is 290 C / flow 1.0 / 1.04 g/cm3). Density 1.09 from retailer copies of the Bambu PA6-CF datasheet (secondary; slicer says 1.10). Needs hardened nozzle, drying 80 C 8-12 h, heated chamber advised."
+  }
+}

@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "id": "snapmaker_artisan",
+  "name": "Snapmaker Artisan (3D printing module, left nozzle)",
+  "kinematics": "cartesian",
+  "build_volume": {
+    "x_mm": 400.0,
+    "y_mm": 400.0,
+    "z_mm": 400.0
+  },
+  "bed": {
+    "max_temp_c": 80.0
+  },
+  "axes": [
+    {
+      "name": "x",
+      "travel_min_mm": 0.0,
+      "travel_max_mm": 400.0,
+      "max_speed_mm_s": 300.0,
+      "max_accel_mm_s2": 5000.0,
+      "max_jerk_mm_s": 10.0
+    },
+    {
+      "name": "y",
+      "travel_min_mm": 0.0,
+      "travel_max_mm": 400.0,
+      "max_speed_mm_s": 300.0,
+      "max_accel_mm_s2": 5000.0,
+      "max_jerk_mm_s": 10.0
+    },
+    {
+      "name": "z",
+      "travel_min_mm": 0.0,
+      "travel_max_mm": 400.0,
+      "max_speed_mm_s": 40.0,
+      "max_accel_mm_s2": 200.0,
+      "max_jerk_mm_s": 3.0
+    },
+    {
+      "name": "e",
+      "max_speed_mm_s": 45.0,
+      "max_accel_mm_s2": 3000.0,
+      "max_jerk_mm_s": 3.0
+    }
+  ],
+  "toolheads": [
+    {
+      "type": "extruder",
+      "name": "T0",
+      "nozzle_diameter_mm": 0.4,
+      "nozzle_height_mm": 3.0,
+      "max_nozzle_temp_c": 275.0,
+      "clearance": {
+        "radius_mm": 75.0,
+        "height_to_rod_mm": 32.0,
+        "dist_to_rod_mm": 75.0,
+        "relief_angle_deg": 10.0,
+        "relief_margin_deg": 0.5,
+        "cone_start_radius_mm": 0.3,
+        "measured": false
+      }
+    }
+  ],
+  "layer_height": {
+    "min_mm": 0.08,
+    "max_mm": 0.28
+  },
+  "plates": [
+    {
+      "name": "textured_pei",
+      "label": "Textured PEI plate"
+    }
+  ],
+  "keepouts": [],
+  "io": [],
+  "post_processor": {
+    "dialect": "bambu_marlin"
+  },
+  "extensions": {
+    "anticline_notes": "UNTESTED (collected 2026-12-15, no caliper measurements). Modular machine with a dual-extruder 3D printing head; one nozzle described. Orca gcode_flavor marlin2: needs a Marlin-style dialect. Temperatures from memory (unverified). Sources: motion limits, build volume, layer heights and clearance radius / height to rod from OrcaSlicer 35bfd268906225eca4db0d3c9f85e8cb27a89b50 (AGPL-3.0, numbers only). nozzle_height_mm 3.0 is a placeholder (not measured). Clearance relief_angle_deg 10 and cone_start_radius_mm 0.3 are conservative placeholders (measured: false), so the export gate refuses non-planar moves until measured. Details: docs/research/printer-profiles.md."
+  }
+}

@@ -1,0 +1,2162 @@
+"""The main window: top bar, workspaces, viewport and the floating panel.
+
+Context:
+    S4 step 3, the first launchable UI (ui-spec "Layout"). Prepare shows the viewport
+    and the floating panel; Preview draws the sliced toolpath; Printers is a placeholder
+    for printer control (send to printer, the printer's own web page). The panel's
+    Process section gets its generated settings in step 4.
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import dataclasses
+import logging
+import math
+import shutil
+import tempfile
+import threading
+import time
+from collections.abc import Callable, Collection, Mapping
+from pathlib import Path
+from typing import Any, Final, Literal
+
+import msgspec
+import numpy as np
+from numpy.typing import NDArray
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from anticline.core.debuglog import REPORT_FOLDER, current_ring
+from anticline.core.paths import local_data_dir, user_data_dir
+from anticline.core.session_dir import SessionDir
+from anticline.io.importer import ImportResult, ModelImportError, clean_text, import_file
+from anticline.io.project_codec import (
+    OpenedProject,
+    apply_settings,
+    open_project_file,
+    save_project_file,
+)
+from anticline.io.project_file import PROJECT_SUFFIX, ProjectFileError, SettingsDoc
+from anticline.io.step_mesh import TriMesh
+from anticline.machine.config import MachineConfig
+from anticline.machine.configfile import entry_for, machine_for
+from anticline.model.anchors import (
+    anchor_card_lines,
+    anchor_stats,
+    set_anchor_before_mode,
+    set_anchor_mode,
+    set_modifier_infill,
+    set_modifier_walls,
+    set_role,
+    toggle_anchor_face,
+)
+from anticline.model.body import (
+    AnchorBeforeMode,
+    AnchorMode,
+    Body,
+    BodyKind,
+    Role,
+    SourceRef,
+    body_from_mesh,
+)
+from anticline.model.overhangs import overhang_card_line, overhang_stats
+from anticline.model.placement import (
+    drop_to_plate,
+    lay_flat,
+    place_group,
+    set_position,
+    set_rotation,
+    set_scale,
+)
+from anticline.model.project import History, Plate, Project
+from anticline.model.transform import Transform
+from anticline.pipeline import export_gcode_file, slice_and_check
+from anticline.post.bambu import (
+    GcodeResult,
+    GcodeTemplates,
+    PostError,
+    PostSettings,
+    PrintEstimate,
+    estimate_print,
+    format_duration,
+)
+from anticline.settings.catalog import BUILTIN_CATALOG, MACHINE_GCODE_KEYS
+from anticline.settings.files import SettingsFileError
+from anticline.settings.library import PRESET_KINDS, load_preset_library, save_user_preset
+from anticline.settings.prefs import PrefsFileError, pinned_keys, save_prefs, with_pins
+from anticline.settings.presets import LayerKind
+from anticline.settings.schema import Scope, SettingError
+from anticline.settings.session import SettingsSession
+from anticline.sim.collision import machine_cone
+from anticline.slicing.anchor_clip import AnchorSpan, anchor_spans, span_card_lines
+from anticline.slicing.planner import (
+    SliceCancelled,
+    SliceError,
+    SliceResult,
+    SliceSettings,
+    printable_bodies,
+)
+from anticline.toolpath.flow import flow_summary, summary_lines
+from anticline.toolpath.ir import Toolpath
+from anticline.toolpath.safety import SafetyReport
+from anticline.ui.bug_report import BugReportDialog, open_folder
+from anticline.ui.layer_slider import LayerSlider
+from anticline.ui.panel import (
+    SHADOW_MARGIN,
+    VIEWPORT_INSET,
+    FloatingPanel,
+    FloatingToolbar,
+    PanelSection,
+    PanelTracker,
+)
+from anticline.ui.placement_view import (
+    SCALE_KEYS,
+    PlacementView,
+    placement_values,
+    scale_factors,
+)
+from anticline.ui.presets_ui import PresetRow, SettingsDialog, confirm, inform, warn
+from anticline.ui.settings_view import SettingsView
+from anticline.ui.startup import DEV_MODELS_DIR, Startup
+from anticline.ui.theme import TOKENS, Tokens
+from anticline.ui.toolhead import clearance_cone_mesh, head_meshes, load_toolhead_model
+from anticline.ui.topbar import TopBar, svg_icon
+from anticline.ui.viewport import ANCHOR_COLOR, COLOR_MODES, Viewport, layer_stops
+from anticline.ui.widgets import NoWheelComboBox
+
+log = logging.getLogger(__name__)
+
+MIN_WINDOW_W: Final = 720
+MIN_WINDOW_H: Final = 480
+
+PLACEHOLDERS: Final = {
+    "Printers": (
+        "Printers is coming soon: send a sliced plate to your printer and open the printer's "
+        "own web page (for example Mainsail or Fluidd on Klipper) right here."
+    ),
+}
+
+
+def plate_label(machine: MachineConfig, plate_index: int = 0) -> str:
+    """Text of the label under the plate.
+
+    Example: "Bambu Lab A1 mini · Textured PEI plate · 180 × 180 mm".
+    """
+    plate = machine.plates[plate_index]
+    v = machine.build_volume
+    return f"{machine.name} · {plate.label} · {v.x_mm:g} × {v.y_mm:g} mm"
+
+
+IMPORT_FILTER: Final = (
+    "CAD and mesh files (*.step *.stp *.iges *.igs *.brep *.brp *.stl *.obj);;All files (*)"
+)
+UP_AXIS_CHOICES: Final = ["Z up (most CAD exports)", "Y up"]
+PROJECT_FILTER: Final = "Anticline projects (*.anticline)"
+COVERAGE_CACHE_SIZE: Final = 64
+"""Anchor coverage results kept for the info card before the cache is cleared."""
+AIR_PRINT_LIFT_MM: Final = 10.0
+"""How far the S11 air-print test raises the print above the plate, mm."""
+PASTE_GAP_MM: Final = 5.0
+"""Space between a pasted copy and the body it was copied from, mm."""
+PREVIEW_COLOR_CHOICES: Final = (
+    ("feature", "Color: feature"),
+    ("height", "Color: bead height"),
+    ("flow", "Color: flow"),
+)
+"""(mode, label) for the Preview's colour dropdown (S17)."""
+
+
+def _export_safely(
+    toolpath: Toolpath,
+    machine: MachineConfig,
+    settings: PostSettings,
+    plate: str,
+    path: Path,
+    air_lift_mm: float | None = None,
+) -> GcodeResult | str:
+    """Generate and write G-code on the background thread; a message on failure.
+
+    The same ``pipeline.export_gcode_file`` the command line uses, so both write the
+    same file. ``air_lift_mm`` makes the S11 air-print test instead.
+    """
+    try:
+        return export_gcode_file(toolpath, machine, settings, plate, path, air_lift_mm)
+    except PostError as exc:
+        return clean_text(str(exc), 2000)
+
+
+SLICE_STOPPED: Final = "Slicing stopped."
+"""What a slice job returns when "[stop slicing]" ended it (not an error)."""
+
+
+def _slice_and_check(
+    plate: Plate,
+    settings: SliceSettings,
+    machine: MachineConfig,
+    cancel: threading.Event | None = None,
+) -> tuple[SliceResult, SafetyReport] | str:
+    """Slice, then run the export gate (bounds and collisions), on the background thread.
+
+    Context:
+        ``pipeline.slice_and_check`` does the work, the same as ``anticline slice``:
+        the toolhead's slope limit (S6) bounds the anchors (S15), parts off the bed
+        are refused first, and t_min respects the printer's minimum (PLAN §2.1).
+        Setting ``cancel`` stops slicing between layers and returns ``SLICE_STOPPED``.
+
+    Returns:
+        (slice, gate report), or a readable message (control characters removed,
+        at most 500 characters) if the plate can't be sliced.
+    """
+    try:
+        return slice_and_check(
+            plate, settings, machine, cancel.is_set if cancel is not None else None
+        )
+    except SliceCancelled:
+        return SLICE_STOPPED
+    except SliceError as exc:
+        return clean_text(str(exc), 500)
+
+
+def _estimate_safely(
+    toolpath: Toolpath, machine: MachineConfig, settings: PostSettings | None
+) -> PrintEstimate | None:
+    """The print estimate for the box, on the background thread; None if unavailable.
+
+    The estimate is a convenience: settings the G-code writer can't use, or a
+    numeric failure, hide the box instead of failing the slice.
+    """
+    if settings is None:
+        return None
+    try:
+        return estimate_print(toolpath, machine, settings)
+    except (ValueError, TypeError, ArithmeticError):
+        log.exception("print estimate failed")
+        return None
+
+
+def estimate_lines(estimate: PrintEstimate) -> list[str]:
+    """The estimate box's text (owner wishlist, 2026-12-06): a heading, then the numbers.
+
+    Args:
+        estimate: From ``post.bambu.estimate_print``; the same numbers the exported
+            G-code's header will carry.
+
+    Returns:
+        Lines for ``Viewport.set_estimate``. Plain words ("about"): the viewport font
+        has no "approximately" sign.
+    """
+    return [
+        "Estimate",
+        f"Print time: about {format_duration(estimate.time_s)}",
+        f"Filament: {estimate.filament_g:.1f} g ({estimate.filament_mm / 1000.0:.2f} m)",
+        f"Volume: {estimate.filament_mm3:,.0f} mm\u00b3",
+        "Time counts the moves only (no heat-up or levelling)",
+    ]
+
+
+SUPPORT_SKIPPED_LINE: Final = (
+    "Some supports skipped on a part with anchors (not built yet; see the log)"
+)
+"""Preview-card warning when part of an anchored part's supports could not be built (ADR-0019)."""
+SUPPORT_REPORT_MIN_MM2: Final = 0.5
+"""Blocked overhang area below this is not reported, mm2 (slivers at edges)."""
+
+
+def support_lines(result: SliceResult) -> list[str]:
+    """The Preview card's support warnings: what the support step could not do.
+
+    Context:
+        Supports run on all-flat parts only, and only from the bed (ADR-0015). The
+        owner found anchored parts silently losing their supports (2026-12-12), so
+        both limits are stated on the card until ADR-0019 lifts them.
+
+    Args:
+        result: The slice.
+
+    Returns:
+        Zero, one or two lines.
+    """
+    lines: list[str] = []
+    if result.support_skipped_curved:
+        lines.append(SUPPORT_SKIPPED_LINE)
+    if result.support_blocked_mm2 >= SUPPORT_REPORT_MIN_MM2:
+        lines.append(
+            f"Unsupported: {result.support_blocked_mm2:,.0f} mm² of overhang above "
+            "the part (supports start from the bed only)"
+        )
+    return lines
+
+
+def _open_safely(path: Path, folder: Path, cancel: threading.Event) -> OpenedProject | str:
+    """Open a project on the background thread; a readable message on failure."""
+    try:
+        return open_project_file(path, folder, cancel=cancel)
+    except ProjectFileError as exc:
+        return clean_text(str(exc), 500)
+    except (ValueError, OSError, MemoryError) as exc:  # e.g. a body the model refuses
+        log.exception("opening %s failed", path.name)
+        return clean_text(f"{path.name}: could not be opened ({exc})", 500)
+
+
+def _import_all(
+    files: list[Path], up_axis: Literal["Z", "Y"]
+) -> list[tuple[Path, ImportResult | str]]:
+    """Import files one by one (runs on a background thread); errors become messages."""
+    out: list[tuple[Path, ImportResult | str]] = []
+    for path in files:
+        try:
+            out.append((path, import_file(path, up_axis=up_axis)))
+        except ModelImportError as exc:
+            out.append((path, str(exc)))
+    return out
+
+
+VIEW_SHORTCUTS: Final = {
+    "Ctrl+1": "front",
+    "Ctrl+2": "back",
+    "Ctrl+3": "left",
+    "Ctrl+4": "right",
+    "Ctrl+5": "top",
+    "Ctrl+6": "bottom",
+    "Ctrl+7": "iso",
+}
+"""SolidWorks' standard view shortcuts (PLAN S5)."""
+
+OBJECT_LIST_MIN_ROWS: Final = 3
+OBJECT_LIST_MAX_ROWS: Final = 8
+
+
+def info_card_lines(body: Body, slope_limit_deg: float | None = None) -> list[str]:
+    """The selection info card: name, size (mm) and volume (ui-spec "Viewport").
+
+    Bodies that are or carry anchors (S12) also get the anchor's area and steepest
+    slope against the toolhead's ``slope_limit_deg`` (S6; None = not measured).
+    """
+    lo, hi = body.world_bounds()
+    size = hi - lo
+    lines = [body.name, f"{size[0]:.2f} × {size[1]:.2f} × {size[2]:.2f} mm"]
+    volume = body.volume_mm3()
+    lines.append(f"{volume:.1f} mm³" if volume > 0 else "open surface")
+    stats = anchor_stats(body, slope_limit_deg) if body.has_anchors else None
+    if stats is not None:
+        lines += anchor_card_lines(stats)
+    return lines
+
+
+def _placed_at(transform: Transform) -> Callable[[Body], Body]:
+    """An edit that moves a body to ``transform`` (for ``Project.edit_body``)."""
+    return lambda body: body.with_transform(transform)
+
+
+def fit_list_height(widget: QtWidgets.QListWidget) -> None:
+    """Size a list to its rows: at least 3 rows tall, scrolling beyond 8 (owner feedback)."""
+    row = widget.sizeHintForRow(0) if widget.count() else 0
+    row = max(row, widget.fontMetrics().height() + 10)
+    rows = min(max(widget.count(), OBJECT_LIST_MIN_ROWS), OBJECT_LIST_MAX_ROWS)
+    widget.setFixedHeight(rows * row + 2 * widget.frameWidth() + 6)
+
+
+def _caption(text: str) -> QtWidgets.QLabel:
+    label = QtWidgets.QLabel(text)
+    label.setObjectName("Caption")
+    label.setWordWrap(True)
+    return label
+
+
+def _field(title: str, widget: QtWidgets.QWidget) -> QtWidgets.QWidget:
+    box = QtWidgets.QWidget()
+    column = QtWidgets.QVBoxLayout(box)
+    column.setContentsMargins(0, 0, 0, 0)
+    column.setSpacing(3)
+    label = QtWidgets.QLabel(title)
+    label.setObjectName("FieldLabel")
+    column.addWidget(label)
+    column.addWidget(widget)
+    return box
+
+
+def _body(*widgets: QtWidgets.QWidget) -> QtWidgets.QWidget:
+    body = QtWidgets.QWidget()
+    column = QtWidgets.QVBoxLayout(body)
+    column.setContentsMargins(12, 2, 12, 10)
+    column.setSpacing(8)
+    for w in widgets:
+        column.addWidget(w)
+    return body
+
+
+class MainWindow(QtWidgets.QMainWindow):
+    """Anticline's main window.
+
+    Args:
+        startup: Configs and objects loaded before the window opens.
+        gpu_label: Adapter name for the viewport readout.
+        tokens: Design tokens.
+    """
+
+    def __init__(
+        self,
+        startup: Startup,
+        gpu_label: str,
+        tokens: Tokens = TOKENS,
+        *,
+        preload_toolhead: bool = False,
+    ) -> None:
+        """Build the window.
+
+        Args:
+            startup: Everything loaded at start-up (configs, presets, project).
+            gpu_label: Adapter name for the fps readout.
+            tokens: Design tokens.
+            preload_toolhead: Import the print-head graphic in the background right
+                away, so Preview's Toolhead toggle is instant (the app does; tests
+                leave it off so they don't start the import worker).
+        """
+        super().__init__()
+        self._startup = startup
+        self._machine_id = startup.machine_id
+        self._prefs = startup.prefs
+        self.session = SettingsSession(BUILTIN_CATALOG, startup.presets, startup.prefs.presets)
+        self.setWindowTitle("Anticline")
+        # Small enough for a half-screen snap on a 1536 px-wide (250 %) display, big
+        # enough that nothing clips (owner feedback, 2026-12-05).
+        self.setMinimumSize(MIN_WINDOW_W, MIN_WINDOW_H)
+        central = QtWidgets.QWidget(self)
+        central.setObjectName("Central")
+        column = QtWidgets.QVBoxLayout(central)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        self.top_bar = TopBar(central, tokens)
+        column.addWidget(self.top_bar)
+        self.pages = QtWidgets.QStackedWidget(central)
+        column.addWidget(self.pages, 1)
+        self.setCentralWidget(central)
+
+        prepare = QtWidgets.QWidget()
+        prepare_layout = QtWidgets.QVBoxLayout(prepare)
+        prepare_layout.setContentsMargins(0, 0, 0, 0)
+        machine = startup.machine
+        self.viewport = Viewport(prepare, machine, plate_label(machine), gpu_label, tokens)
+        self._gpu_label = gpu_label
+        self.history: History[Project] = History(startup.project)
+        # Multi-select (owner wishlist, 2026-12-06): the primary body is the one the
+        # Objects panel, Role and the face tools work on; Shift+click adds others.
+        self._primary: str | None = None
+        self._also_selected: list[str] = []
+        self.viewport.on_pick = self._picked
+        self.viewport.on_pick_extend = self._picked_extend
+        self.viewport.on_hover = self._hovered
+        prepare_layout.addWidget(self.viewport.widget)
+        self.pages.addWidget(prepare)
+        # Preview shares the Prepare page: one canvas, switched to toolpath lines
+        # (ADR-0003 allows a single screen-present canvas).
+        self._page_index = {"Prepare": 0, "Preview": 0}
+        self._workspace = "Prepare"
+        self._slice: SliceResult | None = None
+        self._slice_seconds: float | None = None  # how long the shown slice took
+        self._job_started = 0.0  # perf_counter time the running job began
+        self._color_mode = "feature"  # Preview colouring (S17): feature, height or flow
+        self._sliced_project: Project | None = None
+        self._safety: SafetyReport | None = None
+        for name, text in PLACEHOLDERS.items():
+            label = QtWidgets.QLabel(text)
+            label.setObjectName("Caption")
+            label.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+            self._page_index[name] = self.pages.addWidget(label)
+
+        self.panel = FloatingPanel(self, self.viewport.widget, tokens)
+        self.tracker = PanelTracker(self.panel, self)
+        self.toolbar = FloatingToolbar(self, self.viewport.widget, tokens)
+        tb = self.toolbar
+        muted = tokens.text_muted
+        tb.add_button("import", svg_icon("import_model", muted), "Import models (Ctrl+I)")
+        tb.add_button(
+            "handles",
+            svg_icon("handles", muted),
+            "Handles: drag arrows and planes to move, spheres to rotate, cubes and the "
+            "centre to scale the selected part",
+            checkable=True,
+        )
+        tb.add_button(
+            "lay_flat",
+            svg_icon("lay_flat", muted),
+            "Lay flat: then click a face of the selected part (Esc cancels)",
+            checkable=True,
+        )
+        tb.add_button(
+            "anchor_face",
+            svg_icon("anchor", muted),
+            "Anchor face: click faces of a part to mark them as anchors the layers will "
+            "follow, or click again to unmark (Esc ends)",
+            checkable=True,
+        )
+        tb.add_button("drop", svg_icon("drop", muted), "Drop to plate: rest the part on the plate")
+        tb.add_button("delete", svg_icon("delete", muted), "Delete the selected part (Delete)")
+        tb.buttons["import"].clicked.connect(self.import_models)
+        tb.buttons["handles"].toggled.connect(self.set_handles_enabled)
+        tb.buttons["lay_flat"].toggled.connect(self.arm_lay_flat)
+        tb.buttons["anchor_face"].toggled.connect(self.arm_anchor_face)
+        tb.buttons["drop"].clicked.connect(self._drop_selected)
+        tb.buttons["delete"].clicked.connect(self.delete_selected)
+        # Handles show on whatever is clicked (owner, 2026-12-06); the toolbar
+        # button still hides them.
+        self._handles_enabled = True
+        tb.buttons["handles"].blockSignals(True)
+        tb.buttons["handles"].setChecked(True)
+        tb.buttons["handles"].blockSignals(False)
+        self.viewport.on_transformed = self._handles_moved
+        self.viewport.on_group_transformed = self._group_moved
+        self.viewport.on_stop = self._stop_slicing
+        self.tracker.add_follower(tb)
+        self._build_preview_bar(tokens)
+        self._build_sections()
+        self.top_bar.workspace_changed.connect(self.show_workspace)
+        for key, view in VIEW_SHORTCUTS.items():
+            shortcut = QtGui.QShortcut(QtGui.QKeySequence(key), self)
+            shortcut.setContext(QtCore.Qt.ShortcutContext.ApplicationShortcut)
+            shortcut.activated.connect(lambda v=view: self.viewport.set_view(v))
+        # Editing shortcuts belong to the main window only, so typing in the panel's
+        # fields (a separate window) never deletes or undoes plate edits.
+        editing: list[tuple[str, Callable[[], object]]] = [
+            ("Ctrl+Z", self.undo),
+            ("Ctrl+Y", self.redo),
+            ("Ctrl+Shift+Z", self.redo),
+            ("Delete", self.delete_selected),
+            ("Ctrl+C", self.copy_selected),
+            ("Ctrl+V", self.paste),
+            ("Ctrl+D", self.duplicate_selected),
+            ("Ctrl+A", self.select_all),
+            ("Ctrl+Shift+B", self.report_bug),
+            ("Ctrl+I", self.import_models),
+            ("Escape", self._escape),
+            ("Ctrl+N", self.new_project),
+            ("Ctrl+O", self.open_project),
+            ("Ctrl+S", self.save_project),
+            ("Ctrl+Shift+S", self.save_project_as),
+        ]
+        for key, action in editing:
+            QtGui.QShortcut(QtGui.QKeySequence(key), self).activated.connect(action)
+        buttons = self.top_bar.file_buttons
+        buttons["undo"].clicked.connect(self.undo)
+        buttons["redo"].clicked.connect(self.redo)
+        buttons["import_model"].clicked.connect(self.import_models)
+        buttons["new"].clicked.connect(self.new_project)
+        buttons["open"].clicked.connect(self.open_project)
+        buttons["save"].clicked.connect(self.save_project)
+        self.top_bar.mark.clicked.connect(self._show_app_menu)
+        self.top_bar.slice_button.clicked.connect(self.slice_now)
+        QtGui.QShortcut(QtGui.QKeySequence("Ctrl+R"), self).activated.connect(self.slice_now)
+        # Export G-code: the output button's main part and the first menu entry.
+        self.top_bar.output_button.clicked.connect(self.export_gcode)
+        self.top_bar.output_actions[0].triggered.connect(self.export_gcode)
+        self.top_bar.output_actions[1].triggered.connect(self.export_air_print)
+        QtGui.QShortcut(QtGui.QKeySequence("Ctrl+E"), self).activated.connect(self.export_gcode)
+        self.top_bar.output_button.setEnabled(False)  # nothing to export until sliced
+        # One background job at a time (import, open), polled from the UI thread.
+        self._job: concurrent.futures.Future[Any] | None = None
+        self._job_done: Callable[[Any], None] | None = None
+        self._job_cancel = threading.Event()
+        self._job_timer = QtCore.QTimer(self)
+        self._job_timer.setInterval(100)
+        self._job_timer.timeout.connect(self._poll_job)
+        # Imported sources are copied here so saving works even if the originals move.
+        self._session = SessionDir()
+        self._session_dir = self._session.path
+        self._source_names: dict[str, str] = {}
+        self._sources: dict[str, Path] = {
+            b.source.file: DEV_MODELS_DIR / b.source.file
+            for b in startup.project.plate.bodies
+            if b.source is not None and (DEV_MODELS_DIR / b.source.file).is_file()
+        }
+        self._counter = len(startup.project.plate.bodies)
+        self._clipboard: tuple[Body, ...] = ()  # Copy/Paste (Ctrl+C / Ctrl+V)
+        self._project_path: Path | None = None
+        self._saved_project: Project = self.history.present
+        self.refresh_project()
+        if preload_toolhead:
+            # Owner wishlist (2026-12-06): the toolhead is shown by default. Checked
+            # without the signal: the preload shows it once loaded (_toolhead_ready).
+            self.toolhead_button.blockSignals(True)
+            self.toolhead_button.setChecked(True)
+            self.toolhead_button.blockSignals(False)
+            self.preload_toolhead()
+
+    def _build_sections(self) -> None:
+        startup = self._startup
+        self.machine_combo = NoWheelComboBox()
+        for entry in startup.system.machines:
+            self.machine_combo.addItem(entry.name, entry.id)
+        self.machine_combo.setCurrentIndex(self.machine_combo.findData(self._machine_id))
+        self.plate_combo = NoWheelComboBox()
+        self.nozzle_combo = NoWheelComboBox()
+        row = QtWidgets.QWidget()
+        pair = QtWidgets.QHBoxLayout(row)
+        pair.setContentsMargins(0, 0, 0, 0)
+        pair.setSpacing(8)
+        pair.addWidget(_field("Plate type", self.plate_combo), 3)
+        pair.addWidget(_field("Nozzle", self.nozzle_combo), 2)
+        self.preset_rows: dict[LayerKind, PresetRow] = {
+            LayerKind.MACHINE: PresetRow(editable=True, savable=False, what="printer"),
+            LayerKind.FILAMENT: PresetRow(editable=True, savable=False, what="filament"),
+            LayerKind.PROCESS: PresetRow(editable=False, savable=True, what="process"),
+        }
+        for kind, preset_row in self.preset_rows.items():
+            preset_row.chosen.connect(lambda name, k=kind: self.choose_preset(k, name))
+            preset_row.edit_clicked.connect(lambda k=kind: self.edit_presets(k))
+            preset_row.save_clicked.connect(lambda k=kind: self.save_preset(k))
+        self.printer = self.panel.add_section(
+            PanelSection(
+                "Printer",
+                _body(
+                    self.machine_combo,
+                    row,
+                    _field("Printer preset", self.preset_rows[LayerKind.MACHINE]),
+                ),
+            )
+        )
+        self.machine_combo.currentIndexChanged.connect(self._machine_changed)
+        self.plate_combo.currentIndexChanged.connect(self._plate_changed)
+
+        self.filament = self.panel.add_section(
+            PanelSection("Filament", _body(self.preset_rows[LayerKind.FILAMENT]))
+        )
+
+        self.object_list = QtWidgets.QListWidget()
+        self.object_list.setObjectName("ObjectList")
+        # Shift/Ctrl+click in the list selects several parts, as in the viewport.
+        self.object_list.setSelectionMode(
+            QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection
+        )
+        self.object_list.itemSelectionChanged.connect(self._list_selection_changed)
+        self.objects = self.panel.add_section(
+            PanelSection(
+                "Objects",
+                _body(self.object_list, _caption("Click a part in the viewport or the list.")),
+                open_=False,
+            )
+        )
+
+        scope_switch = QtWidgets.QWidget()
+        switch_row = QtWidgets.QHBoxLayout(scope_switch)
+        switch_row.setContentsMargins(0, 0, 0, 0)
+        switch_row.setSpacing(0)
+        self.scope_buttons: dict[str, QtWidgets.QPushButton] = {}
+        scope_group = QtWidgets.QButtonGroup(scope_switch)
+        for title in ("Global", "Objects"):
+            button = QtWidgets.QPushButton(title, scope_switch)
+            button.setObjectName("Tab")
+            button.setCheckable(True)
+            scope_group.addButton(button)
+            switch_row.addWidget(button)
+            self.scope_buttons[title] = button
+        self.scope_buttons["Global"].setChecked(True)
+        self.scope_buttons["Objects"].setToolTip("Select a part to edit its placement")
+        self.scope_buttons["Global"].clicked.connect(lambda: self.set_scope("Global"))
+        self.scope_buttons["Objects"].clicked.connect(lambda: self.set_scope("Objects"))
+        self.placement_view = PlacementView()
+        self.placement_view.edited.connect(self._placement_edited)
+        self.placement_view.lay_flat_toggled.connect(self.arm_lay_flat)
+        self.placement_view.drop_requested.connect(self._drop_selected)
+        self._lay_flat_armed = False
+        self._anchor_armed = False
+        self._coverage_cache: dict[tuple[object, ...], list[AnchorSpan]] = {}
+        self.placement_view.role_chosen.connect(self._role_chosen)
+        self.placement_view.anchor_mode_chosen.connect(self._anchor_mode_chosen)
+        self.placement_view.anchor_before_mode_chosen.connect(self._anchor_before_mode_chosen)
+        self.placement_view.modifier_infill_chosen.connect(self._modifier_infill_chosen)
+        self.placement_view.modifier_walls_chosen.connect(self._modifier_walls_chosen)
+        marker = QtGui.QPixmap(10, 10)
+        marker.fill(QtGui.QColor(ANCHOR_COLOR))
+        self._anchor_icon = QtGui.QIcon(marker)
+        self.settings_view = SettingsView(
+            self.session,
+            (Scope.PROCESS,),
+            quick_access=True,
+            pins=pinned_keys(self._prefs, self.session.catalog),
+            advanced=self._prefs.advanced,
+        )
+        self.settings_view.layout_changed.connect(self.panel.refit)
+        self.settings_view.values_changed.connect(self._refresh_presets)
+        self.settings_view.values_changed.connect(self._drop_slice)
+        self.settings_view.prefs_changed.connect(self._view_prefs_changed)
+        process_body = _body(self.preset_rows[LayerKind.PROCESS], scope_switch)
+        self.scope_pages = QtWidgets.QStackedWidget(process_body)
+        self.scope_pages.addWidget(self.settings_view)
+        self.scope_pages.addWidget(self.placement_view)
+        process_layout = process_body.layout()
+        if process_layout is not None:
+            process_layout.addWidget(self.scope_pages)
+        self.process = self.panel.add_section(PanelSection("Process", process_body))
+        self._refresh_machine_fields()
+        self._refresh_presets()
+
+    # ------------------------------------------------------------------ presets
+    def _refresh_presets(self) -> None:
+        s = self.session
+        for kind, preset_row in self.preset_rows.items():
+            preset_row.set_presets(
+                s.library.names(kind), s.selected(kind), modified=bool(s.edits(kind))
+            )
+        self.filament.set_summary(s.selected(LayerKind.FILAMENT))
+        self.process.set_summary(
+            s.selected(LayerKind.PROCESS) + (" (modified)" if s.edits(LayerKind.PROCESS) else "")
+        )
+
+    def choose_preset(self, kind: LayerKind, name: str) -> None:
+        """Switch a preset, asking first if that would discard unsaved changes."""
+        s = self.session
+        if name == s.selected(kind):
+            return
+        if s.edits(kind):
+            answer = confirm(
+                self,
+                "Discard changes?",
+                f"{len(s.edits(kind))} changed setting(s) in \u201c{s.selected(kind)}\u201d "
+                f"are not saved. Switch to \u201c{name}\u201d and discard them?",
+            )
+            if not answer:
+                self._refresh_presets()
+                return
+        s.select(kind, name)
+        self._after_preset_change()
+
+    def edit_presets(self, kind: LayerKind) -> None:
+        """Open the dialog with every setting of a printer or filament preset."""
+        scope = Scope.MACHINE if kind is LayerKind.MACHINE else Scope.FILAMENT
+        what = "Printer" if kind is LayerKind.MACHINE else "Filament"
+        dialog = SettingsDialog(
+            self, f"{what} settings: {self.session.selected(kind)}", self.session, (scope,)
+        )
+        dialog.view.text_defaults = self._builtin_gcode
+        dialog.view.values_changed.connect(self._refresh_presets)
+        dialog.save_clicked.connect(lambda: self.save_preset(kind, dialog))
+        dialog.exec()
+        self._after_preset_change()
+
+    def _builtin_gcode(self, key: str) -> str:
+        """The current printer's built-in start or end G-code, for the text editor.
+
+        A user's copy of a built-in printer uses the built-in's templates, as the
+        G-code writer does. Empty for the handshake (there is no built-in one) or
+        a printer without templates.
+        """
+        machine = self._current_machine()
+        try:
+            templates = GcodeTemplates.builtin(machine.based_on or machine.id)
+        except PostError:
+            return ""
+        if key == "machine_start_gcode":
+            return templates.start
+        if key == "machine_end_gcode":
+            return templates.end
+        return ""
+
+    def save_preset(self, kind: LayerKind, parent: QtWidgets.QWidget | None = None) -> None:
+        """Ask for a name and save the current settings of ``kind`` as a user preset."""
+        owner = parent or self
+        startup, s = self._startup, self.session
+        if startup.user_dir is None:
+            warn(owner, "Save preset", "There is no user folder to save into.")
+            return
+        default = (
+            s.selected(kind)
+            if not s.library.entry(kind, s.selected(kind)).builtin
+            else f"{s.selected(kind)} (mine)"
+        )
+        name, ok = QtWidgets.QInputDialog.getText(
+            owner, "Save preset", "Preset name:", text=default
+        )
+        name = name.strip()
+        if not ok or not name:
+            return
+        existing = s.library.entries.get(kind, {}).get(name)
+        if existing is not None and existing.builtin:
+            warn(
+                owner,
+                "Save preset",
+                f"\u201c{name}\u201d is a built-in preset. Choose another name.",
+            )
+            return
+        if existing is not None and name != s.selected(kind):
+            answer = confirm(owner, "Replace preset?", f"Replace your preset \u201c{name}\u201d?")
+            if not answer:
+                return
+        preset = s.as_preset(kind, name)
+        if existing is not None and name == s.selected(kind):
+            # Saving over the selected user preset: keep its parent, merge the edits.
+            current = existing.preset
+            merged = dict(current.values)
+            merged.update(s.edits(kind))
+            preset = msgspec.structs.replace(current, values=merged)
+        try:
+            save_user_preset(preset, startup.user_dir, s.catalog, s.library)
+        except (ValueError, SettingError, SettingsFileError) as exc:
+            warn(owner, "Save preset", f"Could not save: {exc}")
+            return
+        s.set_library(load_preset_library(s.catalog, startup.user_dir))
+        s.select(kind, name)
+        self._after_preset_change()
+
+    def _after_preset_change(self) -> None:
+        self._drop_slice()
+        self.settings_view.refresh_values()
+        self._refresh_presets()
+        self._save_prefs(presets=self.session.selected_names())
+
+    # ------------------------------------------------------------------ prefs
+    def _view_prefs_changed(self, pins: object, advanced: bool) -> None:
+        if isinstance(pins, frozenset):
+            self._save_prefs(pins=frozenset(str(k) for k in pins), advanced=advanced)
+
+    def _save_prefs(
+        self,
+        *,
+        pins: frozenset[str] | None = None,
+        advanced: bool | None = None,
+        presets: dict[str, str] | None = None,
+    ) -> None:
+        prefs = self._prefs
+        if pins is not None:
+            prefs = with_pins(prefs, pins)
+        if advanced is not None:
+            prefs = msgspec.structs.replace(prefs, advanced=advanced)
+        if presets is not None:
+            prefs = msgspec.structs.replace(prefs, presets=presets)
+        self._prefs = prefs
+        if self._startup.user_dir is not None:
+            try:
+                save_prefs(prefs, self._startup.user_dir)
+            except PrefsFileError as exc:
+                log.warning("could not save preferences: %s", exc)
+
+    # ------------------------------------------------------------------ project
+    @property
+    def project(self) -> Project:
+        """The document as it is now."""
+        return self.history.present
+
+    def refresh_project(self) -> None:
+        """Push the current project and selection into the viewport, list and card."""
+        if self._slice is not None and self._sliced_project is not self.project:
+            self._drop_slice()  # the plate changed: the toolpath no longer matches it
+        bodies = self.project.plate.bodies
+        self._prune_selection({b.id for b in bodies})
+        self.viewport.set_bodies(bodies, self._selection_arg(), self._slope_limit_deg())
+        self.object_list.blockSignals(True)
+        self.object_list.clear()
+        for body in bodies:
+            item = QtWidgets.QListWidgetItem(body.name)
+            if body.has_anchors:
+                # An amber marker for bodies that are or carry anchors (S12).
+                item.setIcon(self._anchor_icon)
+                item.setToolTip(
+                    "Anchor surface" if body.role is Role.ANCHOR else "Has anchor faces"
+                )
+            self.object_list.addItem(item)
+        ids = [b.id for b in bodies]
+        self.object_list.setCurrentRow(
+            ids.index(self.selected_id) if self.selected_id in ids else -1
+        )
+        chosen = set(self.selected_ids)
+        for row, body_id in enumerate(ids):
+            self.object_list.item(row).setSelected(body_id in chosen)
+        self.object_list.blockSignals(False)
+        fit_list_height(self.object_list)
+        self.objects.set_summary(f"{len(bodies)} parts")
+        name = self._project_path.name if self._project_path is not None else "untitled"
+        self.setWindowTitle(f"{name}{'*' if self.dirty else ''} \u2014 Anticline")
+        self.panel.refit()
+        self._show_card(self.selected_id)
+        has_selection = self.selected_id is not None
+        self.scope_buttons["Objects"].setEnabled(has_selection)
+        for key in ("handles", "lay_flat", "drop", "delete"):
+            self.toolbar.buttons[key].setEnabled(has_selection)
+        self.toolbar.buttons["anchor_face"].setEnabled(bool(bodies))
+        self.viewport.set_handles(self._selection_arg() if self._handles_enabled else None)
+        if has_selection and self.selected_id is not None:
+            self.placement_view.show_body(self.project.plate.body(self.selected_id))
+
+    def commit(self, project: Project) -> None:
+        """Make ``project`` current (recorded for undo) and redraw."""
+        log.debug("edit: %d bodies on the plate", len(project.plate.bodies))
+        self.history.push(project)
+        self.refresh_project()
+
+    def undo(self) -> None:
+        """Go back one edit."""
+        self.history.undo()
+        self.refresh_project()
+
+    def redo(self) -> None:
+        """Re-apply an undone edit."""
+        self.history.redo()
+        self.refresh_project()
+
+    def delete_selected(self) -> None:
+        """Remove the selected bodies (one undoable step)."""
+        plate = self.project.plate
+        for body_id in self.selected_ids:
+            plate = plate.without(body_id)
+        if plate is not self.project.plate:
+            self.commit(self.project.with_plate(plate))
+
+    def copy_selected(self) -> None:
+        """Copy the selected bodies (Ctrl+C); Paste places copies (owner, 2026-12-06).
+
+        Bodies are immutable, so keeping the bodies themselves is a safe copy. A copy
+        shares the original's embedded source file and keeps its role, anchors and
+        modes. Without a selection the clipboard keeps what it had.
+        """
+        if self.selected_ids:
+            plate = self.project.plate
+            self._clipboard = tuple(plate.body(i) for i in self.selected_ids)
+
+    def paste(self) -> None:
+        """Place copies of the copied bodies beside them and select them (Ctrl+V, undoable).
+
+        Each paste goes the copied group's footprint width plus ``PASTE_GAP_MM`` to the
+        right of the previous one, so repeated pastes line up instead of stacking, and
+        the copies keep their places relative to each other. The safety gate still
+        refuses a copy that ends up off the bed.
+        """
+        originals = self._clipboard
+        if not originals:
+            return
+        plate = self.project.plate
+        lows, highs = zip(*(b.world_bounds() for b in originals), strict=True)
+        shift = float(max(h[0] for h in highs) - min(lo[0] for lo in lows)) + PASTE_GAP_MM
+        taken = {b.id for b in plate.bodies}
+        copies: list[Body] = []
+        for original in originals:
+            body_id = self._new_id("body", taken)
+            taken.add(body_id)
+            copies.append(
+                dataclasses.replace(
+                    original.with_transform(original.transform.translated((shift, 0.0, 0.0))),
+                    id=body_id,
+                )
+            )
+            plate = plate.with_body(copies[-1])
+        self._clipboard = tuple(copies)
+        self.selected_id = copies[-1].id
+        self._also_selected = [c.id for c in copies[:-1]]
+        self.commit(self.project.with_plate(plate))
+
+    def duplicate_selected(self) -> None:
+        """Copy and paste the selected bodies in one step (Ctrl+D)."""
+        if self.selected_id is not None:
+            self.copy_selected()
+            self.paste()
+
+    # ------------------------------------------------------------------ jobs
+    def _start_job(
+        self, work: Callable[[], Any], done: Callable[[Any], None], message: str
+    ) -> bool:
+        """Run ``work`` on a background thread, then ``done(result)`` on the UI thread.
+
+        The thread is a daemon, so closing the window never waits for it; an import
+        worker it started dies with this process (SEC-019).
+        """
+        if self._job is not None:
+            return False
+        job: concurrent.futures.Future[Any] = concurrent.futures.Future()
+
+        def run() -> None:
+            if not job.set_running_or_notify_cancel():
+                return
+            try:
+                job.set_result(work())
+            except BaseException as exc:  # handed to the UI thread, which reports it
+                job.set_exception(exc)
+
+        self._job, self._job_done = job, done
+        self._job_cancel = threading.Event()
+        self._job_started = time.perf_counter()
+        log.debug("job started: %s", message)
+        threading.Thread(target=run, name="anticline-job", daemon=True).start()
+        self.viewport.set_info([message])
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.BusyCursor)
+        self.top_bar.mark.set_busy(True)  # the logo is the loading indicator
+        self._job_timer.start()
+        return True
+
+    def _poll_job(self) -> None:
+        job, done = self._job, self._job_done
+        if job is None or done is None or not job.done():
+            return
+        self._job_timer.stop()
+        self._job, self._job_done = None, None
+        QtWidgets.QApplication.restoreOverrideCursor()
+        self.top_bar.mark.set_busy(False)
+        self.viewport.set_stop_link(False)
+        log.debug("job finished after %.2f s", time.perf_counter() - self._job_started)
+        try:
+            result = job.result()
+        except Exception as exc:  # job boundary: report anything unexpected
+            log.exception("background job failed")
+            warn(self, "Anticline", f"Something went wrong: {clean_text(str(exc), 300)}")
+            self.refresh_project()
+            return
+        done(result)
+
+    def _escape(self) -> None:
+        """Esc: leave lay flat or anchor picking, and stop opening a project."""
+        self.arm_lay_flat(False)
+        self.arm_anchor_face(False)
+        self._job_cancel.set()
+
+    def _replace_sources(self, sources: Mapping[str, Path], names: Mapping[str, str]) -> None:
+        """Swap the source map, deleting session copies nothing refers to any more."""
+        keep = {self._session_folder(p) for p in sources.values()}
+        for old in self._sources.values():
+            folder = self._session_folder(old)
+            if folder is not None and folder not in keep:
+                shutil.rmtree(folder, ignore_errors=True)
+        self._sources = dict(sources)
+        self._source_names = dict(names)
+
+    def _session_folder(self, path: Path) -> Path | None:
+        """The top-level session sub-folder holding ``path``, or None if not ours."""
+        try:
+            relative = path.relative_to(self._session_dir)
+        except ValueError:
+            return None
+        return self._session_dir / relative.parts[0] if len(relative.parts) > 1 else None
+
+    # ------------------------------------------------------------------ import
+    def import_models(self) -> None:
+        """Ask for files and an up axis, then import them in the background."""
+        if self._job is not None:
+            return
+        paths, _filter = QtWidgets.QFileDialog.getOpenFileNames(
+            self, "Import models", "", IMPORT_FILTER
+        )
+        if not paths:
+            return
+        choice, ok = QtWidgets.QInputDialog.getItem(
+            self, "Import models", "Which axis points up in these files?", UP_AXIS_CHOICES, 0, False
+        )
+        if not ok:
+            return
+        up_axis: Literal["Z", "Y"] = "Y" if choice.startswith("Y") else "Z"
+        files = [Path(p) for p in paths]
+        self._start_job(
+            lambda: _import_all(files, up_axis),
+            self._imports_done,
+            f"Importing {len(files)} file(s)\u2026",
+        )
+
+    def _imports_done(self, results: list[tuple[Path, ImportResult | str]]) -> None:
+        problems: list[str] = []
+        project = self.project
+        plate = project.plate
+        machine = self._current_machine()
+        centre = (machine.build_volume.x_mm / 2, machine.build_volume.y_mm / 2)
+        last_id: str | None = None
+        for path, outcome in results:
+            if isinstance(outcome, str):
+                problems.append(outcome)
+                continue
+            source_id = self._new_id("src", self._sources)
+            try:
+                # Keep the original name (display only) in a folder of its own.
+                folder = self._session_dir / source_id
+                folder.mkdir()
+                self._sources[source_id] = Path(shutil.copyfile(path, folder / path.name))
+            except OSError as exc:
+                problems.append(
+                    f"{path.name}: imported, but not kept for saving ({exc.strerror or exc})"
+                )
+            bodies = []
+            taken = {b.id for b in plate.bodies}
+            for index, imported in enumerate(outcome.bodies):
+                body_id = self._new_id("body", taken)
+                taken.add(body_id)
+                solid = imported.kind == "solid"
+                bodies.append(
+                    body_from_mesh(
+                        body_id,
+                        imported.name,
+                        imported.mesh,
+                        kind=BodyKind.SOLID if solid else BodyKind.SURFACE,
+                        role=Role.PART if solid else Role.ANCHOR,
+                        face_ids=imported.face_ids,
+                        source=SourceRef(source_id, index, outcome.up_axis),
+                    )
+                )
+            for body in place_group(bodies, *centre):
+                plate = plate.with_body(body)
+                last_id = body.id
+        if last_id is not None:
+            self.selected_id = last_id
+            self.commit(project.with_plate(plate))
+        else:
+            self.refresh_project()
+        if problems:
+            warn(self, "Import", "\n\n".join(problems))
+
+    def _new_id(self, prefix: str, taken: Collection[str]) -> str:
+        """The next ``<prefix>-<n>`` id not in ``taken`` (ids from opened files may be anything)."""
+        while True:
+            self._counter += 1
+            candidate = f"{prefix}-{self._counter}"
+            if candidate not in taken:
+                return candidate
+
+    # ------------------------------------------------------------------ project files
+    @property
+    def dirty(self) -> bool:
+        """True if the plate changed since it was opened or saved."""
+        return self.project is not self._saved_project
+
+    def _settings_doc(self) -> SettingsDoc:
+        s = self.session
+        return SettingsDoc(
+            presets=s.selected_names(),
+            # Printer G-code stays out of project files (SEC-045): it lives in the
+            # user's printer presets, and a project's copy would be refused on open.
+            edits={
+                kind.value: {k: v for k, v in s.edits(kind).items() if k not in MACHINE_GCODE_KEYS}
+                for kind in PRESET_KINDS
+                if any(k not in MACHINE_GCODE_KEYS for k in s.edits(kind))
+            },
+        )
+
+    def _project_to_save(self) -> Project:
+        """The plate as saved: with the printer and plate type chosen in the panel."""
+        plate_type = self.plate_combo.currentData()
+        plate = self.project.plate
+        if isinstance(plate_type, str):
+            plate = dataclasses.replace(plate, plate_type=plate_type)
+        return dataclasses.replace(self.project.with_plate(plate), machine_id=self._machine_id)
+
+    def _restore_settings(self, settings: SettingsDoc) -> list[str]:
+        """Apply a project's presets and edits, replacing the current ones.
+
+        ``project_codec.apply_settings`` does it, the same as ``anticline slice``.
+        """
+        return apply_settings(self.session, settings)
+
+    def _restore_machine(self, machine_id: str, plate_type: str) -> list[str]:
+        """Select the project's printer and plate type in the panel, if known."""
+        index = self.machine_combo.findData(machine_id)
+        if index < 0:
+            return [f"Printer {machine_id!r} is not set up here; kept the current one"]
+        self.machine_combo.setCurrentIndex(index)
+        plate_index = self.plate_combo.findData(plate_type)
+        if plate_index >= 0:
+            self.plate_combo.setCurrentIndex(plate_index)
+        return []
+
+    def save_project(self) -> bool:
+        """Save to the current file, or ask for one (Ctrl+S). Returns True if saved."""
+        if self._project_path is None:
+            return self.save_project_as()
+        return self._write_project(self._project_path)
+
+    def save_project_as(self) -> bool:
+        """Ask for a file name and save (Ctrl+Shift+S)."""
+        name, _filter = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Save project", "untitled" + PROJECT_SUFFIX, PROJECT_FILTER
+        )
+        if not name:
+            return False
+        path = Path(name)
+        if path.suffix.lower() != PROJECT_SUFFIX:
+            path = path.with_name(path.name + PROJECT_SUFFIX)
+        return self._write_project(path)
+
+    def _write_project(self, path: Path) -> bool:
+        try:
+            skipped = save_project_file(
+                path,
+                self._project_to_save(),
+                self._sources,
+                self._settings_doc(),
+                self._source_names,
+            )
+        except ProjectFileError as exc:
+            warn(self, "Save project", str(exc))
+            return False
+        self._project_path = path
+        self._saved_project = self.project
+        self.refresh_project()
+        if skipped:
+            warn(self, "Save project", "\n".join(skipped))
+        return True
+
+    def open_project(self) -> None:
+        """Ask for a ``.anticline`` file and open it in the background (Ctrl+O)."""
+        if self._job is not None:
+            return
+        if (
+            self.dirty
+            and self.project.plate.bodies
+            and not confirm(
+                self,
+                "Open project",
+                "The current plate has unsaved changes. Open another project anyway?",
+            )
+        ):
+            return
+        name, _filter = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Open project", "", PROJECT_FILTER
+        )
+        if not name:
+            return
+        path = Path(name)
+        try:
+            folder = Path(tempfile.mkdtemp(prefix="open-", dir=self._session_dir))
+        except OSError as exc:
+            warn(self, "Open project", f"No room to unpack the project ({exc.strerror or exc})")
+            return
+        self._start_job(
+            lambda: _open_safely(path, folder, self._job_cancel),
+            lambda result: self._opened(path, folder, result),
+            f"Opening {clean_text(path.name, 80)}\u2026 (Esc stops)",
+        )
+
+    def _opened(self, path: Path, folder: Path, result: OpenedProject | str) -> None:
+        if isinstance(result, str):
+            shutil.rmtree(folder, ignore_errors=True)
+            warn(self, "Open project", result)
+            self.refresh_project()
+            return
+        problems = list(result.warnings)
+        # The old plate and its undo history go, so its sources can too.
+        self._replace_sources(result.sources, result.source_names)
+        problems += self._restore_machine(
+            result.project.machine_id, result.project.plate.plate_type
+        )
+        problems += self._restore_settings(result.settings)
+        self._after_preset_change()
+        self.history = History(result.project)
+        self._saved_project = result.project
+        self._project_path = path
+        self.selected_id = None
+        self.refresh_project()
+        self.set_scope("Global")
+        if problems:
+            warn(self, "Open project", "\n".join(problems))
+
+    def new_project(self) -> None:
+        """Start an empty plate (Ctrl+N), asking first if there are unsaved changes."""
+        if self._job is not None:
+            return
+        if (
+            self.dirty
+            and self.project.plate.bodies
+            and not confirm(
+                self,
+                "New project",
+                "The current plate has unsaved changes. Start a new one anyway?",
+            )
+        ):
+            return
+        empty = Project(plates=(Plate(),), machine_id=self.project.machine_id)
+        # Session copies belong to the old plate; files outside the session stay.
+        outside = {k: v for k, v in self._sources.items() if self._session_folder(v) is None}
+        self._replace_sources(outside, {})
+        self.history = History(empty)
+        self._saved_project = empty
+        self._project_path = None
+        self.selected_id = None
+        self.refresh_project()
+        self.set_scope("Global")
+
+    def closeEvent(self, event: QtGui.QCloseEvent) -> None:  # noqa: N802
+        self._job_cancel.set()
+        self._job_timer.stop()
+        self._session.close()
+        super().closeEvent(event)
+
+    # ------------------------------------------------------------------ selection
+    @property
+    def selected_id(self) -> str | None:
+        """The primary selected body: the one the Objects panel and face tools edit."""
+        return self._primary
+
+    @selected_id.setter
+    def selected_id(self, body_id: str | None) -> None:
+        """Select just ``body_id`` (or nothing): setting the primary drops the others."""
+        self._primary = body_id
+        self._also_selected = []
+
+    @property
+    def selected_ids(self) -> list[str]:
+        """Every selected body, the primary last (empty when nothing is selected)."""
+        if self._primary is None:
+            return []
+        return [*self._also_selected, self._primary]
+
+    def _selection_arg(self) -> str | tuple[str, ...] | None:
+        """The selection as the viewport takes it: one id, several, or None."""
+        ids = self.selected_ids
+        if not ids:
+            return None
+        return ids[0] if len(ids) == 1 else tuple(ids)
+
+    def _prune_selection(self, present: Collection[str]) -> None:
+        """Forget selected bodies that are gone; the last remaining one becomes primary."""
+        kept = [i for i in self.selected_ids if i in present]
+        self._primary = kept[-1] if kept else None
+        self._also_selected = kept[:-1]
+
+    def select(self, body_id: str | None) -> None:
+        """Select a body (or nothing) and switch the panel to Objects (or back to Global)."""
+        self.selected_id = body_id
+        if body_id is None:
+            self.arm_lay_flat(False)
+        self.refresh_project()
+        self.set_scope("Objects" if self.selected_id is not None else "Global")
+
+    def _set_selection(self, ids: list[str]) -> None:
+        """Select ``ids`` (the last is primary) and show them."""
+        self._primary = ids[-1] if ids else None
+        self._also_selected = ids[:-1]
+        if not ids:
+            self.arm_lay_flat(False)
+        self.refresh_project()
+        self.set_scope("Objects" if self.selected_id is not None else "Global")
+
+    def _picked_extend(self, body_id: str | None, triangle: int | None) -> None:
+        """Shift+click: add the body to the selection, or take it out if it's in.
+
+        The face tools (anchor faces, lay flat) take Shift+clicks as plain clicks,
+        and Shift+click on empty space leaves the selection alone.
+        """
+        if self._anchor_armed or self._lay_flat_armed:
+            self._picked(body_id, triangle)
+            return
+        if body_id is None:
+            return
+        ids = self.selected_ids
+        self._set_selection([i for i in ids if i != body_id] if body_id in ids else [*ids, body_id])
+
+    def select_all(self) -> None:
+        """Select every body on the plate (Ctrl+A)."""
+        self._set_selection([b.id for b in self.project.plate.bodies])
+
+    def _picked(self, body_id: str | None, triangle: int | None) -> None:
+        if self._anchor_armed:
+            # Anchor face: a click on a face toggles it; a click on nothing ends.
+            if body_id is None or triangle is None:
+                self.arm_anchor_face(False)
+                return
+            self.selected_id = body_id
+            self.commit(self.project.edit_body(body_id, lambda b: toggle_anchor_face(b, triangle)))
+            self.viewport.set_info(["Anchor face: click faces to mark or unmark them", "Esc ends"])
+            return
+        if self._lay_flat_armed:
+            # Lay flat: the click picks a face of the selected part; clicks elsewhere cancel.
+            selected = self.selected_id
+            if body_id is not None and body_id == selected and triangle is not None:
+                self.commit(self.project.edit_body(body_id, lambda b: lay_flat(b, triangle)))
+            self.arm_lay_flat(False)
+            return
+        self.select(body_id)
+
+    # ------------------------------------------------------------------ placement
+    def set_scope(self, scope: str) -> None:
+        """Show the process settings (Global) or the selected part's placement (Objects)."""
+        objects = scope == "Objects" and self.selected_id is not None
+        self.scope_buttons["Objects" if objects else "Global"].setChecked(True)
+        current, hidden = (
+            (self.placement_view, self.settings_view)
+            if objects
+            else (self.settings_view, self.placement_view)
+        )
+        # A stacked widget is as tall as its tallest page; ignore the hidden one so the
+        # panel fits what is shown.
+        hidden.setSizePolicy(
+            QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Ignored
+        )
+        current.setSizePolicy(
+            QtWidgets.QSizePolicy.Policy.Preferred, QtWidgets.QSizePolicy.Policy.Preferred
+        )
+        self.scope_pages.setCurrentWidget(current)
+        self.scope_pages.adjustSize()
+        self.panel.refit()
+
+    def _placement_edited(self, key: str, value: float) -> None:
+        body_id = self.selected_id
+        if body_id is None:
+            return
+        body = self.project.plate.body(body_id)
+        current = placement_values(body)
+        v = {**current, key: value}  # the fields as they read now, one of them edited
+        try:
+            if key in ("x", "y"):
+                edited = set_position(body, v["x"], v["y"])
+            elif key == "z":
+                edited = set_position(body, v["x"], v["y"], v["z"])
+            elif key in SCALE_KEYS:
+                # Uniform on: all three axes follow the edited one's ratio.
+                factors = scale_factors(
+                    [current[k] for k in SCALE_KEYS],
+                    key,
+                    value,
+                    uniform=self.placement_view.uniform,
+                )
+                edited = set_scale(body, factors)
+            else:
+                edited = set_rotation(body, (v["rx"], v["ry"], v["rz"]))
+        except ValueError as exc:
+            warn(self, "Placement", str(exc))
+            self.refresh_project()
+            return
+        self.commit(self.project.edit_body(body_id, lambda _b: edited))
+
+    def set_handles_enabled(self, enabled: bool) -> None:
+        """Show (or hide) the on-canvas handles on the selected part."""
+        self._handles_enabled = enabled
+        self.viewport.set_handles(self.selected_id if enabled else None)
+
+    def _handles_moved(self, body_id: str, matrix: NDArray[np.float64]) -> None:
+        """A handle drag finished: record the new placement (undoable)."""
+        try:
+            transform = Transform(matrix)
+        except ValueError as exc:
+            warn(self, "Handles", f"That placement isn't valid ({exc}); it was undone.")
+            self.refresh_project()
+            return
+        self.commit(self.project.edit_body(body_id, lambda b: b.with_transform(transform)))
+
+    def _group_moved(self, matrices: Mapping[str, NDArray[np.float64]]) -> None:
+        """A handle drag on several bodies finished: record their placements (one undo step)."""
+        project = self.project
+        try:
+            for body_id, matrix in matrices.items():
+                project = project.edit_body(body_id, _placed_at(Transform(matrix)))
+        except ValueError as exc:
+            warn(self, "Handles", f"That placement isn't valid ({exc}); it was undone.")
+            self.refresh_project()
+            return
+        self.commit(project)
+
+    def _drop_selected(self) -> None:
+        """Drop every selected body onto the plate (one undoable step)."""
+        project = self.project
+        for body_id in self.selected_ids:
+            project = project.edit_body(body_id, drop_to_plate)
+        if project is not self.project:
+            self.commit(project)
+
+    def arm_anchor_face(self, armed: bool) -> None:
+        """Arm (or end) anchor picking: each click on a part's face toggles it (S12).
+
+        Context:
+            Owner-agreed controls (2026-12-05): arm the tool, click a face; it stays
+            armed for more faces until Esc, a click on empty space, or the button.
+            Arming it ends Lay flat, and the other way round.
+        """
+        has_bodies = bool(self.project.plate.bodies)
+        self._anchor_armed = armed and has_bodies
+        if self._anchor_armed and self._lay_flat_armed:
+            self.arm_lay_flat(False)
+        button = self.toolbar.buttons["anchor_face"]
+        button.blockSignals(True)
+        button.setChecked(self._anchor_armed)
+        button.blockSignals(False)
+        if self._anchor_armed:
+            self.viewport.set_info(["Anchor face: click faces to mark or unmark them", "Esc ends"])
+        else:
+            self._show_card(self.selected_id)
+
+    def _role_chosen(self, role: str) -> None:
+        """The Role dropdown changed: record it for the selected body (undoable)."""
+        body_id = self.selected_id
+        if body_id is None:
+            return
+        try:
+            chosen = Role(role)
+        except ValueError:
+            return
+        values = self.session.resolved().values
+        density = values.get("sparse_infill_density_pct")
+        pattern = values.get("sparse_infill_pattern")
+        walls = values.get("wall_loops")
+
+        def apply(body: Body) -> Body:
+            changed = set_role(body, chosen)
+            if chosen is Role.MODIFIER and changed.infill_density_pct is None:
+                # A new modifier starts from the plate's own infill (S19).
+                changed = set_modifier_infill(
+                    changed,
+                    float(density) if isinstance(density, int | float) else None,
+                    pattern if isinstance(pattern, str) else None,
+                )
+            if chosen is Role.MODIFIER and changed.wall_loops is None:
+                changed = set_modifier_walls(
+                    changed, int(walls) if isinstance(walls, int | float) else None
+                )
+            return changed
+
+        self.commit(self.project.edit_body(body_id, apply))
+
+    def _modifier_infill_chosen(self, density_pct: float, pattern: str) -> None:
+        """The modifier's Infill fields changed: record them (undoable, S19)."""
+        body_id = self.selected_id
+        if body_id is None:
+            return
+        self.commit(
+            self.project.edit_body(body_id, lambda b: set_modifier_infill(b, density_pct, pattern))
+        )
+
+    def _modifier_walls_chosen(self, walls: int) -> None:
+        """The modifier's Walls field changed: record it (undoable, S19)."""
+        body_id = self.selected_id
+        if body_id is None:
+            return
+        self.commit(self.project.edit_body(body_id, lambda b: set_modifier_walls(b, walls)))
+
+    def _anchor_mode_chosen(self, mode: str) -> None:
+        """The After-anchor dropdown changed: record it for the selected body (undoable)."""
+        body_id = self.selected_id
+        if body_id is None:
+            return
+        try:
+            chosen = AnchorMode(mode)
+        except ValueError:
+            return
+        self.commit(self.project.edit_body(body_id, lambda b: set_anchor_mode(b, chosen)))
+
+    def _anchor_before_mode_chosen(self, mode: str) -> None:
+        """The Before-anchor dropdown changed: record it for the selected body (undoable)."""
+        body_id = self.selected_id
+        if body_id is None:
+            return
+        try:
+            chosen = AnchorBeforeMode(mode)
+        except ValueError:
+            return
+        self.commit(self.project.edit_body(body_id, lambda b: set_anchor_before_mode(b, chosen)))
+
+    def arm_lay_flat(self, armed: bool) -> None:
+        """Arm (or cancel) lay flat: the next click on a face of the selected part."""
+        self._lay_flat_armed = armed and self.selected_id is not None
+        if self._lay_flat_armed and self._anchor_armed:
+            self.arm_anchor_face(False)  # one picking tool at a time
+        self.placement_view.set_lay_flat_armed(self._lay_flat_armed)
+        button = self.toolbar.buttons["lay_flat"]
+        button.blockSignals(True)
+        button.setChecked(self._lay_flat_armed)
+        button.blockSignals(False)
+        if self._lay_flat_armed:
+            self.viewport.set_info(["Lay flat: click a face of the selected part", "Esc cancels"])
+        else:
+            self._show_card(self.selected_id)
+
+    def _hovered(self, body_id: str | None) -> None:
+        # The card shows the hovered body while nothing is selected (ui-spec).
+        if self.selected_id is None:
+            self._show_card(body_id)
+
+    def _list_selection_changed(self) -> None:
+        """The list's selection changed: select those bodies; the current row is primary."""
+        bodies = self.project.plate.bodies
+        rows = sorted(i.row() for i in self.object_list.selectedIndexes())
+        rows = [r for r in rows if 0 <= r < len(bodies)]
+        current = self.object_list.currentRow()
+        if current in rows:  # the clicked row is the primary: put it last
+            rows = [r for r in rows if r != current] + [current]
+        self._set_selection([bodies[r].id for r in rows])
+
+    def _show_card(self, body_id: str | None) -> None:
+        if self._workspace == "Preview":
+            self.viewport.set_info(self._preview_card())  # slice numbers, not parts
+            return
+        if body_id is None:
+            self.viewport.set_info(None)
+            return
+        if len(self.selected_ids) > 1:
+            self.viewport.set_info(self._group_card())
+            return
+        try:
+            body = self.project.plate.body(body_id)
+        except KeyError:
+            self.viewport.set_info(None)
+            return
+        lines = info_card_lines(body, self._slope_limit_deg())
+        lines += self._validation_lines(body)
+        self.viewport.set_info(lines)
+
+    def _show_app_menu(self) -> None:
+        """The logo's menu: Report a bug, and the bug report and debug log folders."""
+        menu = QtWidgets.QMenu(self)
+        menu.addAction("Report a bug…", QtGui.QKeySequence("Ctrl+Shift+B"), self.report_bug)
+        menu.addSeparator()
+        menu.addAction("Open the bug reports folder", lambda: self._open_data_folder(REPORT_FOLDER))
+        menu.addAction(
+            "Open the debug log folder", lambda: self._open_folder(local_data_dir() / "logs")
+        )
+        mark = self.top_bar.mark
+        menu.exec(mark.mapToGlobal(QtCore.QPoint(0, mark.height() + 4)))
+
+    def _open_data_folder(self, name: str) -> None:
+        """Show a folder in the per-user data folder (made if missing)."""
+        self._open_folder(user_data_dir() / name)
+
+    def _open_folder(self, folder: Path) -> None:
+        """Show ``folder`` in the file browser (made if missing)."""
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            warn(self, "Anticline", f"The folder couldn't be made: {exc}")
+            return
+        if not open_folder(folder):
+            inform(self, "Anticline", f"The folder is:\n{folder}")
+
+    def report_bug(self) -> None:
+        """Ask for a bug description and save it with the recent debug log (Ctrl+Shift+B).
+
+        Context:
+            Owner request (2026-12-06). The report is a dated text file in the
+            per-user ``bug reporting`` folder (``core.debuglog``); nothing is sent.
+        """
+        ring = current_ring()
+        dialog = BugReportDialog(
+            self,
+            user_data_dir() / REPORT_FOLDER,
+            ring.lines if ring is not None else list,
+            self._bug_context(),
+        )
+        if dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted or dialog.saved_path is None:
+            return
+        log.info("bug report saved: %s", dialog.saved_path.name)
+        if confirm(
+            self,
+            "Report a bug",
+            f"Saved as {dialog.saved_path.name} in\n{dialog.saved_path.parent}\n\nOpen the folder?",
+        ):
+            open_folder(dialog.saved_path.parent)
+
+    def _bug_context(self) -> dict[str, str]:
+        """App state for a bug report: GPU, machine, project, plate, slice, selection."""
+        plate = self.project.plate
+        return {
+            "GPU": self._gpu_label,
+            "Machine": self._machine_id,
+            "Project": self._project_path.name if self._project_path is not None else "untitled",
+            "Workspace": self._workspace,
+            "Bodies": f"{len(plate.bodies)} ({len(self.selected_ids)} selected)",
+            "Sliced": "yes" if self._slice is not None else "no",
+        }
+
+    def _group_card(self) -> list[str]:
+        """The info card for several selected bodies: how many, and their combined size."""
+        plate = self.project.plate
+        bounds = [plate.body(i).world_bounds() for i in self.selected_ids]
+        lows = np.array([b[0] for b in bounds], dtype=np.float64)
+        highs = np.array([b[1] for b in bounds], dtype=np.float64)
+        size = highs.max(axis=0) - lows.min(axis=0)
+        return [
+            f"{len(bounds)} parts selected",
+            f"{size[0]:.2f} × {size[1]:.2f} × {size[2]:.2f} mm together",
+            f"The panel edits {plate.body(self.selected_ids[-1]).name}",
+            "Shift+click adds or removes a part",
+        ]
+
+    def _validation_lines(self, body: Body) -> list[str]:
+        """S13 warnings for the card: part overhangs, and free anchors outside parts.
+
+        Context:
+            Owner decisions (2026-12-05): overhangs on parts are a warning only (no
+            supports yet); the part of a free anchor outside every part is warned
+            about and ignored. The coverage test builds solids, so it is cached per
+            placement of the anchor and the parts.
+        """
+        lines: list[str] = []
+        if body.role is Role.PART and body.kind is BodyKind.SOLID:
+            stats = overhang_stats(body)
+            if stats is not None:
+                lines.append(overhang_card_line(stats))
+            if body.has_anchors:  # anchor faces must cover the part (S13)
+                lines += span_card_lines(self._cached_spans(body, [body]))
+            return lines
+        if body.role is not Role.ANCHOR:
+            return lines
+        parts = [b for b in printable_bodies(self.project.plate) if b.id != body.id]
+        spans = self._cached_spans(body, parts)
+        if not spans:
+            return ["Warning: not inside any part; ignored when slicing"]
+        return span_card_lines(spans) or [f"Spans {', '.join(s.part_name for s in spans)}"]
+
+    def _cached_spans(self, anchor: Body, parts: list[Body]) -> list[AnchorSpan]:
+        """``anchor_spans`` cached per placement of the anchor and the parts."""
+        key = (
+            anchor.id,
+            anchor.transform.matrix.tobytes(),
+            anchor.anchor_faces,
+            anchor.anchor_triangles,
+            tuple((p.id, p.transform.matrix.tobytes(), id(p.mesh)) for p in parts),
+        )
+        spans = self._coverage_cache.get(key)
+        if spans is None:
+            if len(self._coverage_cache) > COVERAGE_CACHE_SIZE:
+                self._coverage_cache.clear()
+            spans = anchor_spans(anchor, parts)
+            self._coverage_cache[key] = spans
+        return spans
+
+    def _slope_limit_deg(self) -> float | None:
+        """The toolhead's layer-slope limit (S6), or None if not measured."""
+        cone = machine_cone(self._current_machine())
+        return cone.max_layer_slope_deg if cone is not None else None
+
+    def _current_machine(self) -> MachineConfig:
+        return machine_for(self._startup.system, self._machine_id, self._startup.library.configs)
+
+    def _refresh_machine_fields(self) -> None:
+        machine = self._current_machine()
+        self.plate_combo.blockSignals(True)
+        self.plate_combo.clear()
+        for plate in machine.plates:
+            self.plate_combo.addItem(plate.label, plate.name)
+        self.plate_combo.blockSignals(False)
+        self.nozzle_combo.clear()
+        for head in machine.toolheads:
+            self.nozzle_combo.addItem(f"{head.nozzle_diameter_mm:g} mm")
+        self.printer.set_summary(entry_for(self._startup.system, self._machine_id).name)
+
+    def _machine_changed(self, index: int) -> None:
+        self._machine_id = str(self.machine_combo.itemData(index))
+        self._refresh_machine_fields()
+        machine = self._current_machine()
+        self.viewport.set_machine(machine, plate_label(machine))
+        if self._toolhead_loaded:
+            self._show_toolhead_for(machine)  # its head and clearance cone, not the last one's
+
+    def _show_toolhead_for(self, machine: MachineConfig) -> None:
+        """Give the viewport ``machine``'s head graphic and clearance cone.
+
+        The CAD model is the A1 mini's head; other machines get a flat stand-in
+        built from their clearance values (``toolhead.placeholder_head``).
+        """
+        self.viewport.set_toolhead(
+            head_meshes(machine, self._toolhead_model), clearance_cone_mesh(machine)
+        )
+
+    def _plate_changed(self, index: int) -> None:
+        if index >= 0:
+            machine = self._current_machine()
+            self.viewport.set_machine(machine, plate_label(machine, index))
+
+    def show_workspace(self, name: str) -> None:
+        """Switch the main area to Prepare, Preview or Printers.
+
+        Preview reuses the Prepare page's canvas in preview mode: toolpath lines
+        instead of parts, the "show up to" bar instead of the panel and toolbar.
+        """
+        self._workspace = name
+        self.pages.setCurrentIndex(self._page_index[name])
+        self.top_bar.set_workspace(name)
+        self.tracker.set_workspace(name)
+        self.viewport.set_preview(name == "Preview")
+        if name == "Preview":
+            self.arm_lay_flat(False)
+        self.refresh_project()
+
+    # ------------------------------------------------------------------ slicing (S7, S8-lite)
+    def _build_preview_bar(self, tokens: Tokens) -> None:
+        """The Preview workspace's floating bar: a "show up to" slider.
+
+        Context:
+            S8-lite (owner, 2026-12-05): scrub the toolpath by print order, as
+            ADR-0005 asks (no layer slider). The bar is a separate floating window
+            like the plate toolbar, because nothing may sit over the canvas.
+        """
+        bar = FloatingToolbar(self, self.viewport.widget, tokens)
+        label = QtWidgets.QLabel("Show up to", bar)
+        label.setContentsMargins(6, 0, 4, 0)
+        bar.row.addWidget(label)
+        self.preview_slider = LayerSlider(bar)
+        self.preview_slider.setFixedWidth(360)
+        self.preview_slider.setRange(0, 0)
+        self.preview_slider.setToolTip(
+            "Drag to show the print up to that point in print order. The mouse wheel "
+            "and Up/Down step a layer; Ctrl+wheel and Left/Right step a move; Home/End jump"
+        )
+        self.preview_slider.setAccessibleName("Show up to")
+        self.preview_slider.valueChanged.connect(self.viewport.show_up_to)
+        bar.row.addWidget(self.preview_slider)
+        # S17: colour the toolpath by feature, bead height or flow, so thickness
+        # transitions on curved layers can be reviewed before printing.
+        self.color_combo = NoWheelComboBox(bar)
+        for value, text in PREVIEW_COLOR_CHOICES:
+            self.color_combo.addItem(text, value)
+        self.color_combo.setToolTip(
+            "Colour the toolpath by feature, by bead height (layer thickness at each point), "
+            "or by flow (mm3/s). Purple is low, yellow is high; the card shows the range."
+        )
+        self.color_combo.setAccessibleName("Color by")
+        self.color_combo.activated.connect(
+            lambda index: self.set_color_mode(str(self.color_combo.itemData(index)))
+        )
+        bar.row.addWidget(self.color_combo)
+        # S6: the print head and its measured clearance cone at the slider's point.
+        self.toolhead_button = QtWidgets.QToolButton(bar)
+        self.toolhead_button.setText("Toolhead")
+        self.toolhead_button.setCheckable(True)
+        self.toolhead_button.setAutoRaise(True)
+        self.toolhead_button.setToolTip(
+            "Show the print head and its clearance cone at the Show-up-to point. The cone "
+            "is the measured clearance from the machine config; the head is a picture only."
+        )
+        self.toolhead_button.toggled.connect(self._toolhead_toggled)
+        bar.row.addWidget(self.toolhead_button)
+        self._toolhead_loaded = False
+        self._toolhead_model: list[TriMesh] = []  # the A1 mini CAD head, once loaded
+        # Optional start-up preload (owner, 2026-12-05: the first open stalled).
+        # A daemon thread of its own, so it never blocks Slice, Open or Import.
+        self._toolhead_preload: concurrent.futures.Future[list[TriMesh] | str] | None = None
+        self._toolhead_timer = QtCore.QTimer(self)
+        self._toolhead_timer.setInterval(200)
+        self._toolhead_timer.timeout.connect(self._poll_toolhead_preload)
+        self.preview_bar = bar
+        self.tracker.add_follower(bar, ("Preview",))
+        # The estimate box goes below the bar, which can reach the top-right corner.
+        bar_bottom = VIEWPORT_INSET + bar.sizeHint().height() - 2 * SHADOW_MARGIN
+        self.viewport.set_estimate_top(bar_bottom + VIEWPORT_INSET)
+
+    def set_color_mode(self, mode: str) -> None:
+        """Recolour the Preview toolpath (``COLOR_MODES``), keeping the Show-up-to point."""
+        if mode not in COLOR_MODES or mode == self._color_mode:
+            return
+        self._color_mode = mode
+        index = self.color_combo.findData(mode)
+        if index >= 0 and index != self.color_combo.currentIndex():
+            self.color_combo.blockSignals(True)
+            self.color_combo.setCurrentIndex(index)
+            self.color_combo.blockSignals(False)
+        if self._slice is not None:
+            self.viewport.set_toolpath(self._slice.toolpath, mode)
+            self.viewport.show_up_to(self.preview_slider.value())
+        if self._workspace == "Preview":
+            self.viewport.set_info(self._preview_card())
+
+    def preload_toolhead(self) -> None:
+        """Start importing the print-head graphic in the background (at start-up).
+
+        Context:
+            The CAD model takes a couple of seconds to import through the worker,
+            and its first draw builds GPU pipelines; doing both at start-up makes
+            the Toolhead toggle instant. ``_poll_toolhead_preload`` picks up the
+            result on the UI thread.
+        """
+        if self._toolhead_loaded or self._toolhead_preload is not None:
+            return
+        future: concurrent.futures.Future[list[TriMesh] | str] = concurrent.futures.Future()
+
+        def run() -> None:
+            if not future.set_running_or_notify_cancel():
+                return
+            try:
+                future.set_result(load_toolhead_model())
+            except BaseException as exc:  # reported on the UI thread
+                future.set_exception(exc)
+
+        self._toolhead_preload = future
+        threading.Thread(target=run, name="anticline-toolhead", daemon=True).start()
+        self._toolhead_timer.start()
+
+    def _poll_toolhead_preload(self) -> None:
+        """Hand a finished preload to the viewport (UI thread)."""
+        future = self._toolhead_preload
+        if future is None or not future.done():
+            return
+        self._toolhead_timer.stop()
+        try:
+            result = future.result()
+        except Exception as exc:  # never fatal: Preview just lacks the picture
+            log.warning("toolhead preload failed: %s", exc)
+            result = "the print-head model couldn't be loaded"
+        self._toolhead_ready(result, self._current_machine(), refresh=False)
+        self.viewport.warm_up_toolhead()
+
+    def _toolhead_toggled(self, on: bool) -> None:
+        """Show or hide the print head in Preview, loading it if needed.
+
+        Context:
+            Normally the model was preloaded at start-up. If the preload is still
+            running, the head appears as soon as it finishes. Without a preload
+            (tests), it is loaded on first use as a background job.
+        """
+        if not on or self._toolhead_loaded:
+            self.viewport.set_toolhead_enabled(on)
+            return
+        if self._toolhead_preload is not None:
+            return  # still loading: _toolhead_ready shows it when done
+        machine = self._current_machine()
+        started = self._start_job(
+            load_toolhead_model,
+            lambda result: self._toolhead_ready(result, machine),
+            "Loading the print head…",
+        )
+        if not started:  # busy with another job: try again later
+            self.toolhead_button.blockSignals(True)
+            self.toolhead_button.setChecked(False)
+            self.toolhead_button.blockSignals(False)
+
+    def _toolhead_ready(
+        self, result: list[TriMesh] | str, machine: MachineConfig, *, refresh: bool = True
+    ) -> None:
+        """Hand the loaded print head (or just the cone) to the viewport."""
+        self._toolhead_model = result if isinstance(result, list) else []
+        if isinstance(result, str):
+            log.info("toolhead: %s", result)
+        self._show_toolhead_for(machine)
+        self._toolhead_loaded = True
+        self.viewport.set_toolhead_enabled(self.toolhead_button.isChecked())
+        if refresh:
+            self.refresh_project()
+
+    def slice_now(self) -> None:
+        """Slice the plate in the background (Slice plate, Ctrl+R), then show Preview."""
+        if self._job is not None:
+            return
+        try:
+            settings = SliceSettings.from_values(self.session.resolved().values)
+        except (KeyError, TypeError) as exc:
+            warn(self, "Slice", f"The settings can't be used for slicing: {exc}")
+            return
+        try:
+            post: PostSettings | None = PostSettings.from_values(self.session.resolved().values)
+        except (KeyError, TypeError, ValueError):
+            post = None  # no estimate box; slicing itself doesn't need these settings
+        project = self.project
+        machine = self._current_machine()
+        started = time.perf_counter()
+        # The job's own cancel event: "[stop slicing]" sets it (_stop_slicing).
+        cancel = threading.Event()
+
+        def job() -> tuple[SliceResult, SafetyReport, PrintEstimate | None] | str:
+            outcome = _slice_and_check(project.plate, settings, machine, cancel)
+            if isinstance(outcome, str):
+                return outcome
+            return (*outcome, _estimate_safely(outcome[0].toolpath, machine, post))
+
+        started_job = self._start_job(
+            job,
+            lambda outcome: (
+                self._sliced(
+                    project, outcome[0], outcome[1], time.perf_counter() - started, outcome[2]
+                )
+                if isinstance(outcome, tuple)
+                else self._sliced(project, outcome)
+            ),
+            "Slicing\u2026",
+        )
+        if started_job:
+            self._job_cancel = cancel
+            self.viewport.set_stop_link(True)
+
+    def _stop_slicing(self) -> None:
+        """The "[stop slicing]" link was clicked: ask the slice to stop (owner, 2026-12-06).
+
+        Slicing checks between parts and layers, so it ends within a layer's work;
+        a single large geometry step still finishes first.
+        """
+        if self._job is None:
+            return
+        log.info("slicing stopped by the user")
+        self._job_cancel.set()
+        self.viewport.set_stop_link(False)
+        self.viewport.set_info(["Stopping\u2026"])
+
+    def _sliced(
+        self,
+        project: Project,
+        result: SliceResult | str,
+        report: SafetyReport | None = None,
+        seconds: float | None = None,
+        estimate: PrintEstimate | None = None,
+    ) -> None:
+        """Show a finished slice (or why it failed) and its safety report (S10).
+
+        ``seconds`` is how long slicing and the export gate took; the Preview card
+        shows it (owner wishlist, 2026-12-06). ``estimate`` fills the boxed estimate
+        in the viewport's top-right corner (print time, filament); None hides it.
+        """
+        if result == SLICE_STOPPED:
+            self.refresh_project()
+            self.viewport.set_info([SLICE_STOPPED])
+            return
+        if isinstance(result, str):
+            log.info("slice refused: %s", result)
+            warn(self, "Slice", result)
+            self.refresh_project()
+            return
+        log.info(
+            "sliced: %d layers, %d moves in %s s, safety %s",
+            result.layer_count,
+            len(result.toolpath),
+            "?" if seconds is None else f"{seconds:.2f}",
+            "ok" if report is None or report.ok else f"{report.total} unsafe moves",
+        )
+        if project is not self.project:
+            return  # the plate changed while slicing; the result is already stale
+        self._slice, self._sliced_project = result, project
+        self._safety = report
+        self._slice_seconds = seconds
+        self.top_bar.output_button.setEnabled(True)
+        self.viewport.set_toolpath(result.toolpath, self._color_mode)
+        self.viewport.set_estimate(estimate_lines(estimate) if estimate is not None else None)
+        # Red marks where the toolpath is unsafe (export refuses it, S10).
+        bad = [v.position for v in report.violations] if report is not None else []
+        self.viewport.set_violations(np.array(bad, dtype=np.float64).reshape(-1, 3))
+        count = self.viewport.toolpath_segment_count
+        self.preview_slider.blockSignals(True)
+        self.preview_slider.setRange(0, count)
+        self.preview_slider.setValue(count)
+        self.preview_slider.blockSignals(False)
+        self.preview_slider.set_stops(layer_stops(result.toolpath))
+        self.show_workspace("Preview")
+
+    def export_air_print(self) -> None:
+        """Save the S11 air-print test of the current slice (Export air-print test).
+
+        Context:
+            The first thing to run on the printer (docs/test-prints/s11-first-print.md):
+            the same file as ``export_gcode`` but with the print raised by
+            ``AIR_PRINT_LIFT_MM``, nothing extruded and the bed unheated.
+        """
+        self.export_gcode(air=True)
+
+    def export_gcode(self, air: bool = False) -> None:
+        """Save the current slice as plain ``.gcode`` (Export, Ctrl+E).
+
+        Context:
+            S9 (fast path, owner 2026-12-05). Needs an up-to-date slice: editing
+            the plate or the settings drops it (``_drop_slice``), so the file always
+            matches what Preview shows. The G-code writer runs the safety gate
+            first and refuses unsafe toolpaths (S10-lite). Generation and writing
+            run in the background; the file name is asked for first.
+        """
+        if self._job is not None:
+            return
+        result = self._slice
+        if result is None:
+            warn(self, "Export G-code", "Slice the plate first (Slice plate, Ctrl+R).")
+            return
+        try:
+            settings = PostSettings.from_values(self.session.resolved().values)
+        except TypeError as exc:
+            warn(self, "Export G-code", f"The settings can't be used: {exc}")
+            return
+        stem = self._project_path.stem if self._project_path is not None else "plate"
+        name, _filter = QtWidgets.QFileDialog.getSaveFileName(
+            self,
+            "Export air-print test" if air else "Export G-code",
+            stem + ("-air-test.gcode" if air else ".gcode"),
+            "G-code (*.gcode)",
+        )
+        if not name:
+            return
+        path = Path(name)
+        if path.suffix.lower() != ".gcode":
+            path = path.with_name(path.name + ".gcode")
+        machine = self._current_machine()
+        plate_type = self.plate_combo.currentData()
+        plate = plate_type if isinstance(plate_type, str) else machine.plates[0].name
+        toolpath = result.toolpath
+        self._start_job(
+            lambda: _export_safely(
+                toolpath, machine, settings, plate, path, AIR_PRINT_LIFT_MM if air else None
+            ),
+            lambda outcome: self._exported(path, outcome, air),
+            f"Writing {clean_text(path.name, 80)}…",
+        )
+
+    def _exported(self, path: Path, outcome: GcodeResult | str, air: bool = False) -> None:
+        """Report how the export went."""
+        self.refresh_project()
+        if isinstance(outcome, str):
+            warn(self, "Export G-code", outcome)
+            return
+        minutes = math.ceil(outcome.estimated_time_s / 60.0)
+        if air:
+            inform(
+                self,
+                "Export air-print test",
+                f"Saved {path.name}\nAir-print test: {outcome.layer_count} layers raised "
+                f"{AIR_PRINT_LIFT_MM:g} mm, nothing extruded, bed unheated, about {minutes} min "
+                "of motion. Unload the filament before running it.",
+            )
+            return
+        # Plain text: the file name is shown as typed (SEC-011).
+        inform(
+            self,
+            "Export G-code",
+            f"Saved {path.name}\n{outcome.layer_count} layers, "
+            f"{outcome.filament_g:.1f} g of filament, about {minutes} min of printing "
+            "(plus heating, levelling and the purge line).",
+        )
+
+    def _drop_slice(self) -> None:
+        """Forget the toolpath (the plate or settings changed since slicing)."""
+        if self._slice is None:
+            return
+        self._slice, self._sliced_project = None, None
+        self._safety = None
+        self.top_bar.output_button.setEnabled(False)
+        self.viewport.set_toolpath(None)
+        self.viewport.set_estimate(None)
+        self.viewport.set_violations(np.zeros((0, 3)))
+        self.preview_slider.setRange(0, 0)
+        self.preview_slider.set_stops(np.zeros(0, dtype=np.int64))
+
+    def _preview_card(self) -> list[str]:
+        """The info card in Preview: what the slice contains.
+
+        Filament length and weight are in the estimate box (top right) only, which
+        uses the G-code writer's numbers (owner, 2026-12-07: no second, slightly
+        different filament figure here).
+        """
+        result = self._slice
+        if result is None:
+            return ["No toolpath yet", "Press Slice plate (Ctrl+R)"]
+        deposited = result.toolpath.deposited_volume()
+        took = [] if self._slice_seconds is None else [f"Sliced in {self._slice_seconds:.1f} s"]
+        return [
+            *took,
+            f"{result.layer_count} layers \u00b7 {len(result.toolpath):,} moves",
+            f"Material {deposited:,.0f} mm\u00b3 (parts {result.part_volume_mm3:,.0f} mm\u00b3)",
+            *self._flow_lines(result),
+            *support_lines(result),
+            *self._safety_lines(),
+        ]
+
+    def _flow_lines(self, result: SliceResult) -> list[str]:
+        """The card's flow lines (S17): what the colours mean, and the flow numbers."""
+        summary = flow_summary(result.toolpath)
+        if summary is None:
+            return []
+        lines = summary_lines(summary)
+        if self._color_mode == "height":
+            return [
+                f"Colours: bead height, purple {summary.height_min_mm:.3f} to yellow "
+                f"{summary.height_max_mm:.3f} mm",
+                *lines[1:],
+            ]
+        if self._color_mode == "flow":
+            return [
+                f"Colours: flow, purple {summary.flow_min_mm3_s:.1f} to yellow "
+                f"{summary.flow_max_mm3_s:.1f} mm3/s",
+                lines[0],
+                lines[2],
+            ]
+        return lines
+
+    def _safety_lines(self) -> list[str]:
+        """The card's safety line(s): collisions and slopes found after slicing (S10)."""
+        report = self._safety
+        if report is None:
+            return []
+        if report.ok:
+            return ["Safety check: no collisions"]
+        first = report.violations[0].reason if report.violations else ""
+        return [
+            f"Safety check: {report.total} problem(s), export blocked (red marks)",
+            clean_text(first, 70),
+        ]

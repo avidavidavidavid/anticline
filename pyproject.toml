@@ -1,0 +1,134 @@
+[project]
+name = "anticline"
+version = "0.1.0b1"
+description = "Non-planar slicer for 3D printing built on layer fields: layers blend from flat to user-defined anchor surfaces."
+readme = "README.md"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
+requires-python = ">=3.13,<3.14"
+
+# Runtime pins: exact versions from docs/research/dependency-survey.md (§1),
+# vetted with its checklist (§3). Change a pin only after re-vetting.
+dependencies = [
+    "PySide6-Essentials==6.12.0",   # GUI (LGPL-3.0); Essentials avoids WebEngine/Chromium
+    "pygfx==0.18.0",                # viewport renderer (ADR-0003); pre-1.0, pinned with wgpu/rendercanvas
+    "wgpu==0.33.0",
+    "rendercanvas==3.0.1",
+    "numpy==2.5.5",
+    "scipy==1.18.1",
+    "trimesh==5.2.1",               # mesh IO (STL/3MF/OBJ); install without extras
+    "manifold3d==3.5.5",            # robust booleans, sections, 2D offsets (Clipper2)
+    "cadquery-ocp-novtk==8.0.1.1.0", # OpenCascade bindings for STEP/IGES/BREP, no VTK stack
+    "msgspec==0.22.0",              # settings schema / project files
+]
+
+[project.scripts]
+anticline = "anticline.__main__:main"
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+    "hypothesis==6.170.17",
+    "pytest-qt==4.5.0",
+    "pytest-benchmark==5.3.1",
+    "syrupy==7.0.2",                # 7.0.3 is past the quarantine cutoff
+    "ruff==0.17.6",
+    "pip-audit==2.10.1",
+    "pip-licenses==5.5.5",
+    "pyinstaller==6.22.3",
+    "pyinstaller-hooks-contrib==2026.10",
+    "pytest-cov==7.1.0",
+    "cadquery-ocp-stubs==8.0.1.1.0", # type stubs matching cadquery-ocp-novtk (same CadQuery org)
+    "mypy==2.4.1",                  # type checker (ADR-0007); replaced basedpyright, no Node runtime
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/anticline"]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+src = ["src", "tests"]
+extend-exclude = ["spikes", "docs"]   # docs/ code blocks are records, not source
+
+[tool.ruff.lint]
+# pyflakes/pycodestyle, imports, bugbear, pyupgrade, bandit (security), naming,
+# simplify, ruff-specific, pytest style, numpy, comprehensions, perf, docstrings.
+select = ["E", "W", "F", "I", "B", "UP", "S", "N", "SIM", "RUF", "PT", "NPY", "C4", "PERF", "D", "TID"]
+ignore = [
+    "D105",  # magic-method docstrings optional
+    "D107",  # __init__ docstring optional (document the class instead)
+]
+# The multiplication sign is used on purpose in units and help text ("× h", "0.60 × 0.20 mm").
+allowed-confusables = ["×"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+# The headless core must not import UI libraries (PLAN §4.1); allowed only in anticline.ui.
+"PySide6".msg = "UI-only: import Qt only inside anticline.ui"
+"shiboken6".msg = "UI-only: import Qt only inside anticline.ui"
+"pygfx".msg = "UI-only: import the renderer only inside anticline.ui"
+"wgpu".msg = "UI-only: import the renderer only inside anticline.ui"
+"rendercanvas".msg = "UI-only: import the renderer only inside anticline.ui"
+"PyQt5".msg = "Not used: Anticline's Qt binding is PySide6"
+"PyQt6".msg = "Not used: Anticline's Qt binding is PySide6"
+"PySide2".msg = "Not used: Anticline's Qt binding is PySide6"
+"tkinter".msg = "Not used: Anticline's UI toolkit is Qt"
+"pyglet".msg = "Not used: Anticline's renderer is pygfx"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "D"]   # asserts are the point of tests; test docstrings optional
+"src/anticline/ui/**" = ["TID251", "D102"]   # UI imports belong here; Qt event overrides are documented by Qt
+"src/anticline/ui/icons.py" = ["E501"]   # SVG path data
+"tests/ui/**" = ["TID251"]
+
+[tool.mypy]
+# ADR-0007. Strict everywhere (src and tests); spikes/ are throwaway and excluded.
+python_version = "3.13"
+files = ["src", "tests"]
+exclude = ["^spikes/"]
+strict = true
+warn_unreachable = true
+
+# pygfx, wgpu and rendercanvas ship without type information; only
+# anticline.ui.viewport uses them, wrapped in a typed surface (code.md).
+[[tool.mypy.overrides]]
+module = ["pygfx", "pygfx.*", "wgpu", "wgpu.*", "rendercanvas", "rendercanvas.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+minversion = "9.0"
+testpaths = ["tests"]
+addopts = [
+    "-ra",
+    "--strict-markers",
+    "--strict-config",
+    "--import-mode=importlib",   # test files can share names across folders (tests mirror src/)
+    "--benchmark-disable",   # benchmarks run once as plain tests; time them with --benchmark-enable
+]
+xfail_strict = true
+filterwarnings = ["error"]   # warnings are bugs until explicitly ignored here
+markers = [
+    "slow: takes more than ~1 s; excluded from the pre-commit run",
+    "gui: needs Qt (runs offscreen)",
+]
+qt_api = "pyside6"
+
+[tool.coverage.run]
+source = ["anticline"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+
+[tool.uv]
+# 14-day supply-chain quarantine (PLAN §6.4): ignore anything published after
+# this instant. Move it forward deliberately when re-vetting upgrades.
+exclude-newer = "2026-11-22T03:00:00Z"

@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "name": "Generic ABS",
+  "kind": "filament",
+  "inherits": null,
+  "values": {
+    "nozzle_temp_c": 260.0,
+    "nozzle_temp_initial_layer_c": 260.0,
+    "bed_temp_c": 100.0,
+    "bed_temp_initial_layer_c": 100.0,
+    "flow_ratio": 0.95,
+    "max_volumetric_speed_mm3_s": 15.0,
+    "filament_diameter_mm": 1.75,
+    "filament_density_g_cm3": 1.04,
+    "fan_min_speed_pct": 10.0,
+    "fan_max_speed_pct": 20.0,
+    "fan_off_first_layers": 3,
+    "fan_cooling_layer_time_s": 30.0,
+    "slow_down_layer_time_s": 3.0,
+    "slow_down_min_speed_mm_s": 20.0
+  },
+  "extensions": {
+    "anticline_notes": "Nozzle/bed/density: eSUN ABS datasheet (220-260 C, bed 90-110 C, 1.04 g/cm3), nozzle set to 260 C (Orca A1 profile uses 270/260). Flow, volumetric speed, fan, layer times: OrcaSlicer f147b6f Generic ABS @BBL A1. Chamber not set (unsourced)."
+  }
+}

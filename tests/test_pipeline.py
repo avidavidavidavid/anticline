@@ -1,0 +1,242 @@
+"""Tests for ``anticline.pipeline``: machine limits, slice-and-check, G-code export."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import msgspec
+import numpy as np
+import pytest
+import trimesh
+
+from anticline.io.step_mesh import TriMesh
+from anticline.machine.configfile import builtin_machine_configs
+from anticline.model.body import Body, body_from_mesh
+from anticline.model.placement import set_position
+from anticline.model.project import Plate
+from anticline.pipeline import (
+    MachineLimits,
+    build_gcode,
+    export_gcode_file,
+    machine_limits,
+    slice_and_check,
+)
+from anticline.post.bambu import PostError, PostSettings
+from anticline.settings.catalog import BUILTIN_CATALOG
+from anticline.settings.library import load_preset_library
+from anticline.settings.presets import LayerKind
+from anticline.settings.session import SettingsSession
+from anticline.sim.collision import machine_cone
+from anticline.slicing.planner import SliceCancelled, SliceError, SliceSettings
+from anticline.toolpath.ir import Feature, ToolpathBuilder
+
+A1 = builtin_machine_configs()["bambu_a1_mini"]
+
+
+def _cube(size_mm: float = 10.0, x: float = 90.0, y: float = 90.0) -> Body:
+    """A closed cube standing on the bed (z 0..size) centred at (x, y)."""
+    box = trimesh.creation.box(extents=(size_mm, size_mm, size_mm))
+    mesh = TriMesh(
+        vertices=np.asarray(box.vertices, dtype=np.float64),
+        faces=np.asarray(box.faces, dtype=np.int32),
+    )
+    return set_position(body_from_mesh("body-1", "cube", mesh), x, y, 0.0)
+
+
+def _settings() -> tuple[SliceSettings, PostSettings]:
+    session = SettingsSession(BUILTIN_CATALOG, load_preset_library(BUILTIN_CATALOG, None))
+    # Generic ASA sorts first now, but its 90 C bed is over the A1 mini's limit: use PLA.
+    session.select(LayerKind.FILAMENT, "Generic PLA")
+    values = session.resolved().values
+    return SliceSettings.from_values(values), PostSettings.from_values(values)
+
+
+# ------------------------------------------------------------------ machine_limits
+
+
+def test_machine_limits_match_the_a1_mini_config() -> None:
+    limits = machine_limits(A1)
+    volume = A1.build_volume
+    assert limits.bed_mm == (volume.x_mm, volume.y_mm, volume.z_mm)
+    assert limits.bed_mm == (180.0, 180.0, 180.0)
+    assert limits.min_layer_mm == pytest.approx(A1.layer_height.min_mm, abs=1e-9)
+    cone = machine_cone(A1)
+    assert cone is not None
+    assert limits.slope_limit_deg == pytest.approx(cone.max_layer_slope_deg, abs=1e-9)
+    assert limits.slope_limit_deg == pytest.approx(11.5, abs=1e-6)  # PLAN: 12 deg less 0.5 margin
+
+
+@pytest.mark.parametrize("config_id", sorted(builtin_machine_configs()))
+def test_machine_limits_are_consistent_for_every_builtin(config_id: str) -> None:
+    machine = builtin_machine_configs()[config_id]
+    limits = machine_limits(machine)
+    assert isinstance(limits, MachineLimits)
+    assert all(v > 0 for v in limits.bed_mm)
+    assert limits.min_layer_mm > 0
+    assert limits.slope_limit_deg is None or 0.0 < limits.slope_limit_deg < 90.0
+
+
+def test_machine_limits_without_a_cone_has_no_slope_limit() -> None:
+    head = A1.toolheads[0]
+    no_cone = msgspec.structs.replace(
+        A1,
+        toolheads=(
+            msgspec.structs.replace(
+                head, clearance=msgspec.structs.replace(head.clearance, relief_angle_deg=None)
+            ),
+        ),
+    )
+    assert machine_limits(no_cone).slope_limit_deg is None
+
+
+# ------------------------------------------------------------------ slice_and_check
+
+
+def test_slice_and_check_a_cube_is_clean() -> None:
+    slice_settings, _post = _settings()
+    result, report = slice_and_check(Plate(bodies=(_cube(),)), slice_settings, A1)
+    assert len(result.toolpath) > 0
+    assert report.total == 0
+
+
+def test_slice_and_check_is_deterministic() -> None:
+    slice_settings, _post = _settings()
+    plate = Plate(bodies=(_cube(),))
+    first, _ = slice_and_check(plate, slice_settings, A1)
+    second, _ = slice_and_check(plate, slice_settings, A1)
+    np.testing.assert_array_equal(first.toolpath.pos, second.toolpath.pos)
+
+
+def test_a_cancel_that_is_already_true_raises() -> None:
+    slice_settings, _post = _settings()
+    with pytest.raises(SliceCancelled):
+        slice_and_check(Plate(bodies=(_cube(),)), slice_settings, A1, cancel=lambda: True)
+
+
+def test_cancel_after_the_last_layer_still_raises() -> None:
+    slice_settings, _post = _settings()
+    plate = Plate(bodies=(_cube(),))
+    polls = 0
+
+    def cancel_late() -> bool:
+        # False while slicing (the first polls), True for the final check.
+        nonlocal polls
+        polls += 1
+        return polls > 1_000_000
+
+    # Establish how often the slicer polls, then cancel only on the very last poll.
+    slice_and_check(plate, slice_settings, A1, cancel=cancel_late)
+    total = polls
+    polls = 0
+
+    def cancel_last() -> bool:
+        nonlocal polls
+        polls += 1
+        return polls == total
+
+    # The last poll is the one slice_and_check makes itself, after the final layer.
+    with pytest.raises(SliceCancelled):
+        slice_and_check(plate, slice_settings, A1, cancel=cancel_last)
+
+
+def test_a_cancel_that_stays_false_changes_nothing() -> None:
+    slice_settings, _post = _settings()
+    plate = Plate(bodies=(_cube(),))
+    plain, _ = slice_and_check(plate, slice_settings, A1)
+    polled, _ = slice_and_check(plate, slice_settings, A1, cancel=lambda: False)
+    np.testing.assert_array_equal(plain.toolpath.pos, polled.toolpath.pos)
+
+
+def test_an_empty_plate_is_a_slice_error() -> None:
+    slice_settings, _post = _settings()
+    with pytest.raises(SliceError):
+        slice_and_check(Plate(), slice_settings, A1)
+
+
+def test_a_part_off_the_bed_is_a_slice_error() -> None:
+    slice_settings, _post = _settings()
+    far = Plate(bodies=(_cube(x=500.0, y=500.0),))
+    with pytest.raises(SliceError):
+        slice_and_check(far, slice_settings, A1)
+
+
+# ------------------------------------------------------------------ export_gcode_file
+
+
+def test_export_writes_the_text_it_returns(tmp_path: Path) -> None:
+    slice_settings, post = _settings()
+    result, _ = slice_and_check(Plate(bodies=(_cube(),)), slice_settings, A1)
+    out = tmp_path / "cube.gcode"
+    gcode = export_gcode_file(result.toolpath, A1, post, "textured_pei", out)
+    assert out.read_bytes() == gcode.text.encode("ascii", errors="replace")
+    assert gcode.layer_count > 0
+    assert gcode.filament_g > 0
+    assert gcode.max_z_mm == pytest.approx(10.0, abs=0.3)
+    # Only the G-code is left in the folder (no temporary files).
+    assert [p.name for p in out.parent.iterdir()] == ["cube.gcode"]
+
+
+def test_build_gcode_returns_the_text_export_writes(tmp_path: Path) -> None:
+    slice_settings, post = _settings()
+    result, _ = slice_and_check(Plate(bodies=(_cube(),)), slice_settings, A1)
+    built = build_gcode(result.toolpath, A1, post, "textured_pei")
+    out = tmp_path / "cube.gcode"
+    exported = export_gcode_file(result.toolpath, A1, post, "textured_pei", out)
+    assert built == exported
+    assert out.read_bytes() == built.text.encode("ascii", errors="replace")
+    assert "\r" not in built.text
+    assert built.layer_count > 0
+    assert list(tmp_path.iterdir()) == [out]  # build_gcode itself wrote nothing
+
+
+def test_build_gcode_writes_no_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    slice_settings, post = _settings()
+    result, _ = slice_and_check(Plate(bodies=(_cube(),)), slice_settings, A1)
+    monkeypatch.chdir(tmp_path)
+    build_gcode(result.toolpath, A1, post, "textured_pei")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_build_gcode_goes_through_generate_gcode(monkeypatch: pytest.MonkeyPatch) -> None:
+    import anticline.pipeline as pipeline_module
+
+    sentinel = object()
+    seen: list[dict[str, object]] = []
+
+    def fake_generate(toolpath: object, **kwargs: object) -> object:
+        seen.append({"toolpath": toolpath, **kwargs})
+        return sentinel
+
+    monkeypatch.setattr(pipeline_module, "generate_gcode", fake_generate)
+    _slice, post = _settings()
+    marker = object()
+    got = build_gcode(marker, A1, post, "smooth_pei")  # type: ignore[arg-type]
+    assert got is sentinel
+    assert seen[0]["toolpath"] is marker
+    assert seen[0]["plate_type"] == "smooth_pei"
+    assert seen[0]["machine"] is A1
+
+
+def test_build_gcode_refuses_an_unsafe_toolpath() -> None:
+    builder = ToolpathBuilder()
+    # X = 200 mm is off the A1 mini's 180 mm bed: the export gate must refuse it.
+    builder.extrude(
+        [[100.0, 100.0, 0.2], [200.0, 100.0, 0.2]],
+        width=0.42,
+        height=0.2,
+        feed=50,
+        feature=Feature.OUTER_WALL,
+        layer=0,
+    )
+    _slice, post = _settings()
+    with pytest.raises(PostError, match="export blocked"):
+        build_gcode(builder.build(), A1, post, "textured_pei")
+
+
+def test_export_replaces_an_existing_file(tmp_path: Path) -> None:
+    slice_settings, post = _settings()
+    result, _ = slice_and_check(Plate(bodies=(_cube(),)), slice_settings, A1)
+    out = tmp_path / "cube.gcode"
+    out.write_text("old", encoding="ascii")
+    gcode = export_gcode_file(result.toolpath, A1, post, "textured_pei", out)
+    assert out.read_text(encoding="ascii") == gcode.text
