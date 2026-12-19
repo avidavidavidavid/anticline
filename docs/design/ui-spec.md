@@ -2,7 +2,7 @@
 
 **Mockup:** [Anticline UI design canvas](https://claude.ai/artifact/FjapfeYWXPvRNr8Wom4wTG), private. It has four artboards: Prepare (interactive), all sections collapsed, Preview, and the third tab's stub (now Printers).
 
-**Status (2026-12-05):** the owner signed off on the Prepare design (canvas v20). Preview and Printers stay rough sketches and get their own pass when their stages arrive (S8 preview, phase 8 automation).
+**Status (2026-12-05):** the owner signed off on the Prepare design (canvas v20). Preview and Printers stay rough sketches and get their own pass when their stages arrive (S8 preview, phase 5 printers).
 
 **Purpose:** the single description of Anticline's main window. It's the brief for the Claude Design mockup and the reference for the Qt implementation. Owner decisions are recorded in [PLAN S4](../PLAN.md). Technical constraints come from [ADR-0003](../adr/0003-viewport-renderer.md) and the [overlay-panel spike](../research/overlay-panel-spike.md).
 

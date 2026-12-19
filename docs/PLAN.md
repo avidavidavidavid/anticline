@@ -887,7 +887,7 @@ Each stage ends with its exit criteria met, docs updated, a review pass, and sma
 - All 43 old local branches are deleted; the unfiltered pre-clean history is kept only as a bundle outside the repo.
 - **Public-release prep:** README with real previews, a blending-mode figure and a build GIF (`spikes/readme_media/`); CONTRIBUTING, SECURITY, Code of Conduct, CLA (New York law); 0.1.0b1; coupon models added (CC BY 4.0).
 - **Fixed:** the estimate box no longer hides under the Preview bar on scaled screens; "fade from bottom" on a Benchy (225k triangles) sliced in 336 s, now about 56 s (anchor heights remembered across a zone's layers).
-- **Printers tab:** the third tab is now Printers (send to printer, later the printer's own web page). Automation planning was removed from the project.
+- **Printers tab:** the third tab is now Printers (send to printer, later the printer's own web page).
 - The public repository starts from a fresh single-commit snapshot; the earlier history is kept offline.
 
 ### Phase 3+ (post-MVP roadmap, so the reach goals have a home)
