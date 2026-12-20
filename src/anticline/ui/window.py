@@ -1281,9 +1281,17 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def open_project(self) -> None:
         """Ask for a ``.anticline`` file and open it in the background (Ctrl+O)."""
-        if self._job is not None:
+        if self._job is not None or not self._may_replace_plate():
             return
-        if (
+        name, _filter = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Open project", "", PROJECT_FILTER
+        )
+        if name:
+            self.open_project_path(Path(name), ask=False)
+
+    def _may_replace_plate(self) -> bool:
+        """True unless the plate has unsaved changes and the user says no."""
+        return not (
             self.dirty
             and self.project.plate.bodies
             and not confirm(
@@ -1291,14 +1299,26 @@ class MainWindow(QtWidgets.QMainWindow):
                 "Open project",
                 "The current plate has unsaved changes. Open another project anyway?",
             )
-        ):
-            return
-        name, _filter = QtWidgets.QFileDialog.getOpenFileName(
-            self, "Open project", "", PROJECT_FILTER
         )
-        if not name:
+
+    def open_project_path(self, path: Path, *, ask: bool = True) -> None:
+        """Open the project at ``path`` in the background.
+
+        Context:
+            Used by Open (after its dialog) and at start-up for a project passed on
+            the command line, which is how Windows opens a double-clicked
+            ``.anticline`` file once the installer has associated it. The file is
+            untrusted and is read in the import worker like any opened project.
+
+        Args:
+            path: The project file.
+            ask: Ask first if the plate has unsaved changes.
+        """
+        if self._job is not None or (ask and not self._may_replace_plate()):
             return
-        path = Path(name)
+        if path.suffix.lower() != PROJECT_SUFFIX or not path.is_file():
+            warn(self, "Open project", f"{clean_text(path.name, 80)} is not a project file.")
+            return
         try:
             folder = Path(tempfile.mkdtemp(prefix="open-", dir=self._session_dir))
         except OSError as exc:

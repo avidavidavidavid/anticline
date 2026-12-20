@@ -290,7 +290,8 @@ Partial anchors (lateral blending), the discontinuous start mode, sharp disconti
 |---|---|---|
 | ✅ `uv` project with `.venv`, Python 3.13 | 0 / S1 | `d331f33` 2026-12-05 |
 | ✅ Windows exe (PyInstaller), coworker build | 0 / S1 (check), S25 (2026-12-12) | `uv run pyinstaller packaging/anticline.spec --noconfirm --distpath out/dist --workpath out/build`: onedir, windowed, about 390 MB; starts with an empty plate; file imports run in the exe's own contained worker mode (SEC-046). Ships with [quickstart.md](quickstart.md). Unsigned; installer and signing are Phase 5 |
-| Installer + code signing | 5 | |
+| ✅ Windows installer (Inno Setup) and release workflow | 5 (beta) | Owner (2026-12-20). `packaging/anticline.iss`: per-user by default (all users optional), Start menu, optional desktop shortcut, `.anticline` association, uninstaller, in-place upgrades (fixed AppId). `.github/workflows/release.yml` builds the app, installer, zip and SHA-256 files on a `v*` tag (actions pinned by SHA, Inno Setup hash-checked). App icon from `packaging/make_icon.py`. Projects open from the command line (double-click). Built 2026-12-20 |
+| Code signing (Azure Artifact Signing) | 5 (beta) | Owner (2026-12-20): Basic tier; identity validation by the owner first (1 to 30 business days), then CI signs every exe/dll/pyd and the installer via OIDC. Research: [installer-and-signing.md](research/installer-and-signing.md) |
 | Command-line slicer as an optional install | 5 (release stage) | Owner (2026-12-07): `anticline slice` installable on its own as an optional module, for example without the UI dependencies (PySide6, pygfx). It is already headless (`anticline.cli` imports no UI library) |
 | ✅ Test harness, pre-commit, benchmarks | 0 / S2 | |
 | ✅ Docs standards, class diagram, ADRs, agent definitions | 0 / S3 | |

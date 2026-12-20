@@ -3,8 +3,9 @@
 Anticline is a slicer for FDM 3D printers whose layers don't have to be flat: they can blend from flat up to a curved surface you choose, so curved tops print smooth instead of stair-stepped. It is a **beta**: expect rough edges, and check every print's preview before you send it to a printer.
 
 ## Install
-1. Unzip the folder anywhere (for example `Documents\Anticline`). Keep everything in it together.
-2. Run `Anticline.exe`. Windows may warn that the app is unrecognised (the build isn't code-signed yet): choose **More info → Run anyway**.
+1. Download `Anticline-<version>-setup-win64.exe` from [Releases](https://github.com/avidavidavidavid/anticline/releases) and run it. It installs for your user only (no admin prompt), adds a Start-menu entry, opens `.anticline` projects on double-click, and appears in **Settings → Apps** for uninstalling. Installing a newer version upgrades in place.
+2. Windows may warn that the app is unrecognised, because the build isn't code-signed yet: choose **More info → Run anyway**. Signing is on the way; even signed, a new app can still get this prompt for a few weeks while Windows builds trust in it.
+3. Prefer no installer? The `Anticline-<version>-win64.zip` on the same page runs from any folder: unzip it and run `Anticline.exe`.
 
 ## Slice something
 1. **Pick a printer** at the top of the left panel: Bambu Lab A1 mini (best tested), Bambu Lab P1S or Qidi Plus 4.
@@ -35,6 +36,6 @@ Anticline is a slicer for FDM 3D printers whose layers don't have to be flat: th
 - Export is checked for collisions and machine limits; if it refuses, the message says why. Don't work around it.
 - Non-planar export to the P1S is blocked until its nozzle clearance is measured. The Qidi Plus 4's clearance is an estimate.
 - Wave overhangs work on flat layers only.
-- No code signing, no installer and no automatic updates yet.
+- No code signing and no automatic updates yet.
 
 Anticline is free software under the GNU AGPL v3.0 or later.

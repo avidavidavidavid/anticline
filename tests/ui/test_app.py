@@ -27,3 +27,18 @@ def test_defaults_and_options() -> None:
     assert ns.no_models
     assert ns.smoke == pytest.approx(2.5, abs=1e-9)
     assert ns.screenshot == Path("s.png")
+
+
+def test_a_project_path_can_be_passed() -> None:
+    """Windows opens a double-clicked .anticline file as ``Anticline.exe "<path>"``."""
+    assert parse_args([]).project is None
+    ns = parse_args(["--no-models", "C:/prints/roof.anticline"])
+    assert ns.project == Path("C:/prints/roof.anticline")
+    assert ns.no_models
+
+
+def test_a_path_after_double_dash_is_never_an_option() -> None:
+    """The installer registers ``Anticline.exe -- "%1"``: ``--smoke`` there stays a path."""
+    ns = parse_args(["--no-models", "--", "--smoke"])
+    assert ns.project == Path("--smoke")
+    assert ns.smoke is None

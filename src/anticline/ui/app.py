@@ -48,6 +48,12 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         help="quit automatically after SECONDS (launch check)",
     )
     parser.add_argument(
+        "project",
+        nargs="?",
+        type=Path,
+        help="a .anticline project to open (how Windows opens a double-clicked project)",
+    )
+    parser.add_argument(
         "--screenshot",
         type=Path,
         metavar="PNG",
@@ -107,6 +113,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             # Plain text: warnings quote file contents such as preset names (SEC-011).
             lambda: warn(window, "Anticline", "\n\n".join(startup.warnings)),
         )
+    if args.project is not None:
+        project: Path = args.project
+        QtCore.QTimer.singleShot(0, lambda: window.open_project_path(project, ask=False))
     if args.smoke is not None:
         close_ms = int(args.smoke * 1000)
         if args.screenshot is not None:

@@ -33,6 +33,7 @@ exe = EXE(  # noqa: F821
     name="Anticline",
     console=False,
     upx=False,
+    icon=os.path.join(root, "packaging", "anticline.ico"),
 )
 coll = COLLECT(  # noqa: F821
     exe,
