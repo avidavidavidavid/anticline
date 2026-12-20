@@ -17,13 +17,16 @@ from __future__ import annotations
 import dataclasses
 import enum
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 from numpy.typing import NDArray
 
 from anticline.io.step_mesh import TriMesh
 from anticline.model.transform import Transform
+
+if TYPE_CHECKING:
+    from anticline.model.primitives import SurfaceSpec
 
 NO_FACE = -1
 """``face_ids`` value for triangles without a CAD face (mesh files)."""
@@ -129,6 +132,8 @@ class Body:
         wall_loops: For a modifier: the wall count inside it, or None to keep the
             plate's. Extra (or missing) inner walls run only inside it, with no wall
             along its edge (owner, 2026-12-06: seamless, unlike Orca/Bambu).
+        generated: For a generated surface (ADR-0021): its shape and parameters,
+            from which ``mesh`` was built; None for bodies from a file.
 
     Raises:
         ValueError: From ``__post_init__`` if ``face_ids`` doesn't match the mesh.
@@ -150,6 +155,7 @@ class Body:
     infill_density_pct: float | None = None
     infill_pattern: str | None = None
     wall_loops: int | None = None
+    generated: SurfaceSpec | None = None
 
     def __post_init__(self) -> None:
         if self.face_ids.shape != (len(self.mesh.faces),):
@@ -203,6 +209,7 @@ class Body:
             and self.infill_density_pct == other.infill_density_pct
             and self.infill_pattern == other.infill_pattern
             and self.wall_loops == other.wall_loops
+            and self.generated == other.generated
             and self.transform == other.transform
             and self.mesh == other.mesh
             and (
