@@ -52,6 +52,9 @@ DEFAULT_LIMIT_SHARE: Final = 0.6
 """A new surface's steepest slope is at most this share of the printer's limit."""
 SLOPE_SAMPLES: Final = 201
 """Grid samples along each side when finding a surface's steepest slope."""
+FLAT_MM: Final = 1e-6
+"""A barrel lower than this is flat: its arc radius (span² / 2h) would overflow to
+infinity for a microscopic height, which a project file could ask for."""
 
 
 class Shape(enum.StrEnum):
@@ -208,7 +211,7 @@ def _field(
         return z, -h * x / (a * a), -h * y / (b * b)
     if spec.shape is Shape.BARREL:
         h, span = spec.height_mm, _spans(spec)[1]
-        if h == 0.0:
+        if abs(h) < FLAT_MM:
             return zero, zero, zero
         radius = (span * span + h * h) / (2.0 * abs(h))
         root = np.sqrt(np.maximum(radius * radius - v * v, 1e-12))
