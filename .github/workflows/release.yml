@@ -1,0 +1,104 @@
+# Windows release build: the PyInstaller app, the Inno Setup installer, a zip and
+# SHA-256 files. Runs on a version tag (v*), or by hand (the files are then a
+# workflow artifact instead of release assets).
+#
+# Supply chain: every action is pinned to a full commit SHA (its version is in the
+# comment), uv is pinned, dependencies come from uv.lock (--frozen), and Inno Setup
+# is downloaded from its official release and checked against a known SHA-256.
+# No pull_request trigger: forks never run this with the repository's permissions.
+# Research and next steps (code signing): docs/research/installer-and-signing.md.
+
+name: Release (Windows)
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    environment: release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      INNO_URL: https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe
+      INNO_SHA256: 9C73C3BAE7ED48D44112A0F48E66742C00090BDB5BEF71D9D3C056C66E97B732
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+
+      - name: Version
+        id: version
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path pyproject.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ("${{ github.ref_type }}" -eq "tag" -and "${{ github.ref_name }}" -ne "v$version") {
+            throw "tag ${{ github.ref_name }} does not match the project version v$version"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Build the app (PyInstaller)
+        run: uv run pyinstaller packaging/anticline.spec --noconfirm --distpath out/dist --workpath out/build
+
+      - name: Check the app starts its version
+        shell: pwsh
+        run: |
+          $out = & out\dist\Anticline\Anticline.exe --version
+          if ($out -notmatch "${{ steps.version.outputs.version }}") { throw "unexpected version: $out" }
+
+      # Code signing (Azure Artifact Signing) goes here once the identity validation
+      # is done: sign every .exe, .dll and .pyd under out\dist\Anticline before the
+      # installer packs them, then sign the installer after the next step.
+
+      - name: Install Inno Setup (hash-checked)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest $env:INNO_URL -OutFile innosetup.exe
+          $hash = (Get-FileHash innosetup.exe -Algorithm SHA256).Hash
+          if ($hash -ne $env:INNO_SHA256) { throw "Inno Setup hash mismatch: $hash" }
+          Start-Process innosetup.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/CURRENTUSER" -Wait
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=${{ steps.version.outputs.version }}" packaging\anticline.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+
+      - name: Zip and checksums
+        id: files
+        shell: pwsh
+        run: |
+          $v = "${{ steps.version.outputs.version }}"
+          Compress-Archive -Path out\dist\Anticline -DestinationPath "out\dist\Anticline-$v-win64.zip"
+          $files = @("out\dist\Anticline-$v-setup-win64.exe", "out\dist\Anticline-$v-win64.zip")
+          foreach ($f in $files) {
+            $h = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
+            "$h *$(Split-Path $f -Leaf)" | Out-File -Encoding ascii "$f.sha256"
+          }
+
+      - name: Upload to the release (tag builds)
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --draft --prerelease --title "Anticline ${{ steps.version.outputs.version }}" --notes "Windows build. See the README for what's new."
+          }
+          gh release upload $tag (Get-ChildItem out\dist -File).FullName --clobber
+
+      - name: Keep the files (manual builds)
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: anticline-windows
+          path: out/dist/*.*
