@@ -132,7 +132,7 @@ uv run ruff check . ; uv run mypy
 
 Anticline builds on published work by others: the non-planar slicing research of CurviSlicer, QuickCurve and Ahlers' non-planar Slic3r, and the wave overhang method of Andersons, Sanchez and Vaneker (University of Twente, 2026). Its brim follows OrcaSlicer's design, and the tree-support work studied OrcaSlicer's and Bambu Studio's. Anticline's code is its own. Anything borrowed is logged in [THIRD_PARTY.md](THIRD_PARTY.md), and the research notes are in [docs/research/](docs/research/). Also, thanks to Anthropic for such a lovely project partner.
 
-AI Usage note: Claude wrote most of the code -under my direction and review-
+AI Usage note: Claude wrote most of the code, under my direction and review.
 
 I don't use AI for art as a hard rule: the logo is drawn by hand.
 
