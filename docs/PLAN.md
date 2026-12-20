@@ -889,6 +889,7 @@ Each stage ends with its exit criteria met, docs updated, a review pass, and sma
 - **Fixed:** the estimate box no longer hides under the Preview bar on scaled screens; "fade from bottom" on a Benchy (225k triangles) sliced in 336 s, now about 56 s (anchor heights remembered across a zone's layers).
 - **Printers tab:** the third tab is now Printers (send to printer, later the printer's own web page).
 - The public repository starts from a fresh single-commit snapshot; the earlier history is kept offline.
+- **Generated anchor surfaces** ([ADR-0021](adr/0021-generated-anchor-surfaces.md)): six shapes from the plate toolbar, fitted to the selected part, saved as shapes (project schema 2), STEP export. Built before the Q-12 wave fix (owner).
 
 ### Phase 3+ (post-MVP roadmap, so the reach goals have a home)
 
