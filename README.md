@@ -1,5 +1,6 @@
 <p align="center">
-  <img src="docs/images/preview-wave-anchor.png" alt="Anticline's Preview: a pillar sliced halfway up, its layers bending into a wave-shaped surface, coloured by bead height" width="100%">
+  <img src="docs/images/benchy-smooth-roof.gif" alt="Anticline's Preview: a Benchy whose cabin roof is printed as one smooth curved layer, coloured by bead height" width="100%">
+  <br><sub>A Benchy's cabin roof, printed as one smooth surface instead of a staircase. 3DBenchy by Creative Tools.</sub>
 </p>
 
 <h1 align="center">Anticline</h1>
