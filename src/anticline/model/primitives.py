@@ -57,6 +57,18 @@ FLAT_MM: Final = 1e-6
 infinity for a microscopic height, which a project file could ask for."""
 
 
+PARAMETERS: Final = (
+    "width_mm",
+    "depth_mm",
+    "slope_deg",
+    "amplitude_mm",
+    "wavelength_mm",
+    "height_mm",
+    "direction_deg",
+)
+"""The editable numeric fields of a ``SurfaceSpec``."""
+
+
 class Shape(enum.StrEnum):
     """The generated surface shapes (ADR-0021)."""
 
@@ -274,6 +286,19 @@ def surface_body(spec: SurfaceSpec, body_id: str, name: str | None = None) -> Bo
         face_ids=np.zeros(len(mesh.faces), dtype=np.int32),
     )
     return replace(body, generated=spec)
+
+
+def with_parameter(spec: SurfaceSpec, key: str, value: float) -> SurfaceSpec:
+    """``spec`` with one numeric field (``PARAMETERS``) changed, re-validated.
+
+    Raises:
+        ValueError: For an unknown field, or a value ``SurfaceSpec`` rejects.
+    """
+    if key not in PARAMETERS:
+        raise ValueError(f"{key!r} is not a surface parameter")
+    values = {name: float(getattr(spec, name)) for name in PARAMETERS}
+    values[key] = float(value)
+    return SurfaceSpec(spec.shape, **values)
 
 
 def with_spec(body: Body, spec: SurfaceSpec) -> Body:

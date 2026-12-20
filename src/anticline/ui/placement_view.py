@@ -212,6 +212,55 @@ def scale_factors(
     return pct[0] / 100.0, pct[1] / 100.0, pct[2] / 100.0
 
 
+SURFACE_FIELDS: Final = (
+    # key, label, unit, low, high, decimals, shapes that use it, tooltip
+    ("width_mm", "Width", "mm", 1.0, 1000.0, 1, None, "Size of the surface along its x axis"),
+    ("depth_mm", "Depth", "mm", 1.0, 1000.0, 1, None, "Size of the surface along its y axis"),
+    ("slope_deg", "Tilt", "°", -60.0, 60.0, 1, ("plane",), "How steeply the plane rises"),
+    (
+        "amplitude_mm",
+        "Amplitude",
+        "mm",
+        -100.0,
+        100.0,
+        2,
+        ("wave", "ripple"),
+        "Height of the crests above the middle",
+    ),
+    (
+        "wavelength_mm",
+        "Wavelength",
+        "mm",
+        1.0,
+        2000.0,
+        1,
+        ("wave", "ripple"),
+        "Distance from one crest to the next",
+    ),
+    (
+        "height_mm",
+        "Height",
+        "mm",
+        -100.0,
+        100.0,
+        2,
+        ("dome", "barrel", "saddle"),
+        "Rise at the centre; negative for a bowl or a trough",
+    ),
+    (
+        "direction_deg",
+        "Direction",
+        "°",
+        -360.0,
+        360.0,
+        0,
+        ("plane", "wave", "barrel", "saddle"),
+        "Which way the slope, waves, arc or saddle run, from the x axis",
+    ),
+)
+"""Shape fields for a generated surface (ADR-0021), shown only for the shapes that use them."""
+
+
 class PlacementView(QtWidgets.QWidget):
     """Placement fields and actions for one selected part.
 
@@ -229,6 +278,9 @@ class PlacementView(QtWidgets.QWidget):
     modifier_walls_chosen = QtCore.Signal(int)
     lay_flat_toggled = QtCore.Signal(bool)
     drop_requested = QtCore.Signal()
+    surface_edited = QtCore.Signal(str, float)
+    """A generated surface's shape field was committed (``SURFACE_FIELDS`` key, value)."""
+    surface_export_requested = QtCore.Signal()
 
     def __init__(self, tokens: Tokens = TOKENS) -> None:
         super().__init__()
@@ -321,6 +373,59 @@ class PlacementView(QtWidgets.QWidget):
         mode_line.addWidget(self.mode_combo)
         self.mode_row.setFixedHeight(30)
         column.addWidget(self.mode_row)
+        # Generated surface (ADR-0021): its shape fields, steepest slope and STEP export.
+        self.surface_box = QtWidgets.QWidget(self)
+        surface_column = QtWidgets.QVBoxLayout(self.surface_box)
+        surface_column.setContentsMargins(0, 0, 0, 0)
+        surface_column.setSpacing(2)
+        self.surface_fields: dict[str, QtWidgets.QDoubleSpinBox] = {}
+        self.surface_rows: dict[str, QtWidgets.QWidget] = {}
+        for key, label, unit, lo, hi, decimals, _shapes, tip in SURFACE_FIELDS:
+            row = QtWidgets.QWidget(self.surface_box)
+            line = QtWidgets.QHBoxLayout(row)
+            line.setContentsMargins(14, 0, 8, 0)
+            line.setSpacing(6)
+            name = QtWidgets.QLabel(label, row)
+            name.setToolTip(tip)
+            line.addWidget(name, 1)
+            field = NoWheelDoubleSpinBox(row)
+            field.setRange(lo, hi)
+            field.setDecimals(decimals)
+            field.setKeyboardTracking(False)
+            field.setButtonSymbols(QtWidgets.QAbstractSpinBox.ButtonSymbols.NoButtons)
+            field.setAlignment(QtCore.Qt.AlignmentFlag.AlignRight)
+            field.setFixedSize(86, 24)
+            field.setToolTip(tip)
+            field.setAccessibleName(f"Surface {label.lower()}")
+            field.valueChanged.connect(lambda v, k=key: self.surface_edited.emit(k, float(v)))
+            line.addWidget(field)
+            unit_label = QtWidgets.QLabel(unit, row)
+            unit_label.setObjectName("Caption")
+            unit_label.setFixedWidth(28)
+            line.addWidget(unit_label)
+            row.setFixedHeight(30)
+            surface_column.addWidget(row)
+            self.surface_fields[key] = field
+            self.surface_rows[key] = row
+        slope_row = QtWidgets.QWidget(self.surface_box)
+        slope_line = QtWidgets.QHBoxLayout(slope_row)
+        slope_line.setContentsMargins(14, 2, 8, 2)
+        self.slope_label = QtWidgets.QLabel("", slope_row)
+        self.slope_label.setObjectName("Caption")
+        self.slope_label.setToolTip(
+            "The steepest slope anywhere on the surface. Above the printer's limit the "
+            "toolhead can't follow it, and those areas show in salmon."
+        )
+        slope_line.addWidget(self.slope_label, 1)
+        self.export_step_button = QtWidgets.QPushButton("Export STEP…", slope_row)
+        self.export_step_button.setToolTip(
+            "Save this surface as a STEP file, placed where it sits on the bed, to use in CAD"
+        )
+        self.export_step_button.clicked.connect(self.surface_export_requested.emit)
+        slope_line.addWidget(self.export_step_button)
+        surface_column.addWidget(slope_row)
+        self.surface_box.setVisible(False)
+        column.addWidget(self.surface_box)
         # Modifier infill (S19, owner 2026-12-06): density and pattern inside a
         # modifier volume. Shown only for bodies with the Modifier role.
         self.modifier_row = QtWidgets.QWidget(self)
@@ -438,8 +543,12 @@ class PlacementView(QtWidgets.QWidget):
         """True while the Uniform scale switch is on."""
         return self.uniform_switch.isChecked()
 
-    def show_body(self, body: Body) -> None:
-        """Fill the fields and the role from ``body`` without emitting signals."""
+    def show_body(self, body: Body, slope_limit_deg: float | None = None) -> None:
+        """Fill the fields and the role from ``body`` without emitting signals.
+
+        ``slope_limit_deg`` is the printer's layer-slope limit, shown next to a
+        generated surface's steepest slope (None if not measured).
+        """
         self.title.setText(body.name)
         self.role_combo.blockSignals(True)
         self.role_combo.setCurrentIndex(max(0, self.role_combo.findData(body.role.value)))
@@ -475,6 +584,27 @@ class PlacementView(QtWidgets.QWidget):
             field.blockSignals(True)
             field.setValue(value)
             field.blockSignals(False)
+        self._show_surface(body, slope_limit_deg)
+
+    def _show_surface(self, body: Body, slope_limit_deg: float | None) -> None:
+        """Show the shape fields of a generated surface (only those its shape uses)."""
+        spec = body.generated
+        self.surface_box.setVisible(spec is not None)
+        if spec is None:
+            return
+        for key, _label, _unit, _lo, _hi, _decimals, shapes, _tip in SURFACE_FIELDS:
+            self.surface_rows[key].setVisible(shapes is None or spec.shape.value in shapes)
+            field = self.surface_fields[key]
+            field.blockSignals(True)
+            field.setValue(float(getattr(spec, key)))
+            field.blockSignals(False)
+        slope = spec.max_slope_deg()
+        text = f"{spec.label}: steepest slope {slope:.1f}°"
+        if slope_limit_deg is not None:
+            text += f" (limit {slope_limit_deg:.1f}°)"
+            too_steep = slope > slope_limit_deg
+            self.slope_label.setStyleSheet(f"color: {self._t.modified};" if too_steep else "")
+        self.slope_label.setText(text)
 
     def _emit_modifier_infill(self) -> None:
         """Report the modifier's infill fields (density percent, pattern)."""

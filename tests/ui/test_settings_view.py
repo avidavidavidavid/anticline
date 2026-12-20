@@ -751,8 +751,17 @@ def test_lay_flat_is_cancelled_by_escape_or_a_click_elsewhere(
 def test_toolbar_buttons_follow_the_selection(window_with_models: window_module.MainWindow) -> None:
     win = window_with_models
     buttons = win.toolbar.buttons
-    assert set(buttons) == {"import", "handles", "lay_flat", "anchor_face", "drop", "delete"}
+    assert set(buttons) == {
+        "import",
+        "handles",
+        "lay_flat",
+        "anchor_face",
+        "add_surface",
+        "drop",
+        "delete",
+    }
     assert not buttons["delete"].isEnabled()
+    assert buttons["add_surface"].isEnabled()  # ADR-0021: works with or without a selection
     assert buttons["anchor_face"].isEnabled()  # S12: works on any part, no selection needed
     win.select(win.project.plate.bodies[0].id)
     assert all(buttons[k].isEnabled() for k in ("handles", "lay_flat", "drop", "delete"))
