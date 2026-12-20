@@ -37,7 +37,8 @@ import msgspec
 from anticline.core.jsonfile import JsonFileError, decode_json, encode_pretty
 from anticline.io.importer import clean_text
 
-PROJECT_SCHEMA_VERSION: Final = 1
+PROJECT_SCHEMA_VERSION: Final = 2
+"""2 (2026-12-19, ADR-0021): bodies may be generated surfaces instead of coming from a source."""
 PROJECT_SUFFIX: Final = ".anticline"
 MAX_PROJECT_BYTES: Final = 2 << 30
 """Largest project file opened (2 GiB)."""
@@ -69,16 +70,34 @@ class ProjectFileError(Exception):
     """A project file could not be read or written; ``str()`` is safe to show."""
 
 
+class GeneratedDoc(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """A generated surface's shape and parameters (ADR-0021).
+
+    Every number is range-checked here (the file is untrusted) and again by
+    ``model.primitives.SurfaceSpec`` when the body is rebuilt; the mesh size is
+    capped there, so a file can't ask for a huge mesh.
+    """
+
+    shape: Literal["plane", "wave", "dome", "barrel", "saddle", "ripple"]
+    width_mm: Annotated[float, msgspec.Meta(ge=1.0, le=1000.0)]
+    depth_mm: Annotated[float, msgspec.Meta(ge=1.0, le=1000.0)]
+    slope_deg: Annotated[float, msgspec.Meta(ge=-60.0, le=60.0)] = 0.0
+    amplitude_mm: Annotated[float, msgspec.Meta(ge=-100.0, le=100.0)] = 0.0
+    wavelength_mm: Annotated[float, msgspec.Meta(ge=1.0, le=2000.0)] = 20.0
+    height_mm: Annotated[float, msgspec.Meta(ge=-100.0, le=100.0)] = 0.0
+    direction_deg: Annotated[float, msgspec.Meta(ge=-3600.0, le=3600.0)] = 0.0
+
+
 class BodyDoc(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
-    """One body: where it came from and where it sits."""
+    """One body: where it came from (a source file or a generated shape) and where it sits."""
 
     id: str
     name: str
     kind: Literal["solid", "surface"]
     role: Literal["part", "anchor", "modifier", "keepout"]
-    source: str
-    """``SourceDoc.id`` of the file the body came from."""
-    body_index: int
+    source: str | None = None
+    """``SourceDoc.id`` of the file the body came from; None for a generated surface."""
+    body_index: int = 0
     up_axis: Literal["Z", "Y"] = "Z"
     matrix: tuple[float, ...]
     """The 4x4 placement, row-major (16 numbers)."""
@@ -101,6 +120,8 @@ class BodyDoc(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=T
     """A modifier's sparse infill pattern inside it (S19); None keeps the plate's."""
     wall_loops: Annotated[int, msgspec.Meta(ge=0, le=100)] | None = None
     """A modifier's wall count inside it (S19); None keeps the plate's."""
+    generated: GeneratedDoc | None = None
+    """A generated surface's shape (ADR-0021, schema 2); exactly one of this and ``source``."""
 
 
 class SourceDoc(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -382,8 +403,13 @@ def _validate(doc: ProjectDoc) -> None:
     for body in doc.bodies:
         if not _ID.match(body.id):
             raise ProjectFileError(f"malformed body id {clean_text(body.id, 40)!r}")
-        if body.source not in known:
-            raise ProjectFileError(f"body {body.id!r} refers to an unknown source")
+        if body.generated is None:
+            if body.source not in known:
+                raise ProjectFileError(f"body {body.id!r} refers to an unknown source")
+        elif body.source is not None or body.kind != "surface":
+            raise ProjectFileError(
+                f"body {body.id!r}: a generated surface has no source and is a surface"
+            )
         if len(body.matrix) != 16 or body.body_index < 0:
             raise ProjectFileError(f"body {body.id!r} has a malformed placement")
         if (
