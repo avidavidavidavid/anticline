@@ -61,11 +61,14 @@ Name: "{autodesktop}\Anticline"; Filename: "{app}\Anticline.exe"; Tasks: desktop
 
 [Registry]
 ; HKA writes to the current user's classes for a per-user install, or the machine's
+; for an all-users install. The "--" before "%1" makes sure a path is never read as
+; an option (security review, 2026-12-20).
+;
 ; for an all-users install. uninsdeletekey removes them again on uninstall.
 Root: HKA; Subkey: "Software\Classes\.anticline"; ValueType: string; ValueName: ""; ValueData: "Anticline.Project"; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\Anticline.Project"; ValueType: string; ValueName: ""; ValueData: "Anticline project"; Flags: uninsdeletekey; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\Anticline.Project\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\Anticline.exe,0"; Tasks: associate
-Root: HKA; Subkey: "Software\Classes\Anticline.Project\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Anticline.exe"" ""%1"""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\Anticline.Project\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Anticline.exe"" -- ""%1"""; Tasks: associate
 
 [Run]
 Filename: "{app}\Anticline.exe"; Description: "{cm:LaunchProgram,Anticline}"; Flags: nowait postinstall skipifsilent

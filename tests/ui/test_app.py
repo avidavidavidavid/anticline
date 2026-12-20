@@ -35,3 +35,10 @@ def test_a_project_path_can_be_passed() -> None:
     ns = parse_args(["--no-models", "C:/prints/roof.anticline"])
     assert ns.project == Path("C:/prints/roof.anticline")
     assert ns.no_models
+
+
+def test_a_path_after_double_dash_is_never_an_option() -> None:
+    """The installer registers ``Anticline.exe -- "%1"``: ``--smoke`` there stays a path."""
+    ns = parse_args(["--no-models", "--", "--smoke"])
+    assert ns.project == Path("--smoke")
+    assert ns.smoke is None
