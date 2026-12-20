@@ -68,6 +68,15 @@ from anticline.model.placement import (
     set_rotation,
     set_scale,
 )
+from anticline.model.primitives import (
+    SHAPE_LABELS,
+    Shape,
+    default_spec,
+    fit_to_part,
+    surface_body,
+    with_parameter,
+    with_spec,
+)
 from anticline.model.project import History, Plate, Project
 from anticline.model.transform import Transform
 from anticline.pipeline import export_gcode_file, slice_and_check
@@ -493,6 +502,18 @@ class MainWindow(QtWidgets.QMainWindow):
             "follow, or click again to unmark (Esc ends)",
             checkable=True,
         )
+        surface_button = tb.add_button(
+            "add_surface",
+            svg_icon("surface", muted),
+            "Add surface: an anchor surface (plane, wave, dome, barrel, saddle or ripple), "
+            "fitted to the selected part",
+        )
+        surface_menu = QtWidgets.QMenu(surface_button)
+        for shape, shape_label in SHAPE_LABELS.items():
+            shape_action = surface_menu.addAction(shape_label)
+            shape_action.triggered.connect(lambda _checked=False, s=shape: self.add_surface(s))
+        surface_button.setMenu(surface_menu)
+        surface_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
         tb.add_button("drop", svg_icon("drop", muted), "Drop to plate: rest the part on the plate")
         tb.add_button("delete", svg_icon("delete", muted), "Delete the selected part (Delete)")
         tb.buttons["import"].clicked.connect(self.import_models)
@@ -668,6 +689,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.placement_view.anchor_before_mode_chosen.connect(self._anchor_before_mode_chosen)
         self.placement_view.modifier_infill_chosen.connect(self._modifier_infill_chosen)
         self.placement_view.modifier_walls_chosen.connect(self._modifier_walls_chosen)
+        self.placement_view.surface_edited.connect(self._surface_edited)
+        self.placement_view.surface_export_requested.connect(self._export_surface_step)
         marker = QtGui.QPixmap(10, 10)
         marker.fill(QtGui.QColor(ANCHOR_COLOR))
         self._anchor_icon = QtGui.QIcon(marker)
@@ -880,7 +903,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.toolbar.buttons["anchor_face"].setEnabled(bool(bodies))
         self.viewport.set_handles(self._selection_arg() if self._handles_enabled else None)
         if has_selection and self.selected_id is not None:
-            self.placement_view.show_body(self.project.plate.body(self.selected_id))
+            self.placement_view.show_body(
+                self.project.plate.body(self.selected_id), self._slope_limit_deg()
+            )
 
     def commit(self, project: Project) -> None:
         """Make ``project`` current (recorded for undo) and redraw."""
@@ -1100,6 +1125,69 @@ class MainWindow(QtWidgets.QMainWindow):
             self.refresh_project()
         if problems:
             warn(self, "Import", "\n\n".join(problems))
+
+    # ------------------------------------------------------------------ generated surfaces
+    def add_surface(self, shape: Shape) -> None:
+        """Add a generated anchor surface (ADR-0021), fitted to the selected part.
+
+        With a part selected, the surface covers its footprint plus a margin at its
+        mid-height (``fit_to_part``); otherwise it is 40 x 40 mm at the bed's centre,
+        10 mm up. Either way its steepest slope stays under the printer's limit. The
+        new surface is selected, so its shape fields show at once.
+        """
+        plate = self.project.plate
+        limit = self._slope_limit_deg()
+        part = plate.body(self.selected_id) if self.selected_id is not None else None
+        if part is not None and part.role is Role.PART and part.generated is None:
+            spec, placement = fit_to_part(shape, part, limit)
+        else:
+            volume = self._current_machine().build_volume
+            spec = default_spec(shape, 40.0, 40.0, limit)
+            placement = Transform.identity().with_translation(
+                (volume.x_mm / 2.0, volume.y_mm / 2.0, 10.0)
+            )
+        body_id = self._new_id("surface", {b.id for b in plate.bodies})
+        body = surface_body(spec, body_id).with_transform(placement)
+        self.commit(self.project.with_plate(plate.with_body(body)))
+        self.select(body_id)
+
+    def _surface_edited(self, key: str, value: float) -> None:
+        """A shape field of the selected generated surface changed: rebuild it (undoable)."""
+        body_id = self.selected_id
+        if body_id is None:
+            return
+        body = self.project.plate.body(body_id)
+        if body.generated is None:
+            return
+        try:
+            spec = with_parameter(body.generated, key, value)
+        except ValueError as exc:
+            warn(self, "Surface", f"That value can't be used: {exc}")
+            self.refresh_project()
+            return
+        self.commit(self.project.edit_body(body_id, lambda b: with_spec(b, spec)))
+
+    def _export_surface_step(self) -> None:
+        """Save the selected generated surface as a STEP file, placed as on the bed."""
+        body_id = self.selected_id
+        if body_id is None:
+            return
+        body = self.project.plate.body(body_id)
+        if body.generated is None:
+            return
+        name, _filter = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Export surface as STEP", f"{body.name}.step", "STEP files (*.step *.stp)"
+        )
+        if not name:
+            return
+        from anticline.io.step_export import StepExportError, export_surface_step
+
+        try:
+            export_surface_step(body.generated, body.transform, Path(name), body.name)
+        except (OSError, StepExportError) as exc:
+            warn(self, "Export STEP", f"The STEP file could not be written: {exc}")
+            return
+        inform(self, "Export STEP", f"Saved {Path(name).name}.")
 
     def _new_id(self, prefix: str, taken: Collection[str]) -> str:
         """The next ``<prefix>-<n>`` id not in ``taken`` (ids from opened files may be anything)."""
@@ -1473,6 +1561,9 @@ class MainWindow(QtWidgets.QMainWindow):
         """The Role dropdown changed: record it for the selected body (undoable)."""
         body_id = self.selected_id
         if body_id is None:
+            return
+        if self.project.plate.body(body_id).generated is not None:
+            self.refresh_project()  # generated surfaces are always anchors (ADR-0021)
             return
         try:
             chosen = Role(role)

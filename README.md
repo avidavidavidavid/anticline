@@ -39,6 +39,7 @@ Ordinary slicers cut a part into flat layers, so every gentle slope and curved t
 - **Toolhead-aware.** Each supported printer has a measured clearance cone for collision detection. Slopes the nozzle can't reach are refused before export, and a safety check runs on every toolpath.
 - **Honest flow.** Curved layers only ever get thinner than your layer height, never thicker. Extrusion is computed from the true local gap under every move.
 - **Wave overhangs and modern supports.** Overhangs can print as concentric waves instead of sagging bridges. Grid and tree supports are built as 3D bodies and cut by the part's own curved layers (experimental).
+- **No CAD needed for the curve.** Add a tilted plane, wave, dome, barrel, saddle or ripple surface in one click, fitted over your part and kept under your printer's slope limit. It stays editable in the project, and exports as a smooth STEP surface if you want it in CAD.
 - **CAD-native.** Imports STEP, IGES and BREP directly (via OpenCascade), as well as STL, OBJ and 3MF. Untrusted files are parsed in a separate worker process.
 - **Readable Python.** A typed, tested Python 3.13 codebase (strict mypy, over 3,300 tests) with a headless core you can script, plus a CLI.
 - **Vibe-coding friendly.** The norms and context an AI agent needs are all in the repo ([AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md), the [ADRs](docs/adr/README.md)), so outside agentic contributions can be just as high quality as hand-written ones, and they're reviewed the same way.

@@ -28,6 +28,7 @@ from anticline.io.importer import ModelImportError, clean_text, import_file
 from anticline.io.project_file import (
     PROJECT_SCHEMA_VERSION,
     BodyDoc,
+    GeneratedDoc,
     ProjectDoc,
     ProjectFileError,
     SettingsDoc,
@@ -36,6 +37,7 @@ from anticline.io.project_file import (
     write_project,
 )
 from anticline.model.body import AnchorBeforeMode, AnchorMode, Body, BodyKind, Role, SourceRef
+from anticline.model.primitives import Shape, SurfaceSpec, surface_mesh, surface_triangle_count
 from anticline.model.project import Plate, Project
 from anticline.model.transform import Transform
 from anticline.settings.catalog import MACHINE_GCODE_KEYS
@@ -45,6 +47,8 @@ from anticline.settings.schema import SettingError
 from anticline.settings.session import SettingsSession
 
 MAX_PROJECT_TRIANGLES: Final = 20_000_000
+MAX_GENERATED_BODIES: Final = 64
+"""Generated surfaces restored from one project at most (a real plate needs a few)."""
 """Triangles kept across all sources of an opened project (SEC-019)."""
 MAX_OFFSET_MM: Final = 1e6
 SCALE_RANGE: Final = (1e-3, 1e3)
@@ -97,6 +101,9 @@ def save_project_file(
     file_ids: dict[str, str] = {}  # in-memory source id -> id in the file
     bodies: list[BodyDoc] = []
     for body in project.plate.bodies:
+        if body.generated is not None:
+            bodies.append(_generated_doc(body, body.generated))
+            continue
         ref = body.source
         if ref is None or ref.file not in sources:
             warnings.append(f"{body.name}: its source file is unknown, so it was not saved")
@@ -141,6 +148,73 @@ def save_project_file(
     return warnings
 
 
+def _generated_doc(body: Body, spec: SurfaceSpec) -> BodyDoc:
+    """The file entry for a generated surface: its shape instead of a source (ADR-0021)."""
+    return BodyDoc(
+        id=body.id,
+        name=body.name,
+        kind=body.kind.value,
+        role=body.role.value,
+        matrix=tuple(float(v) for v in body.transform.matrix.ravel()),
+        visible=body.visible,
+        anchor_mode=body.anchor_mode.value,
+        anchor_before_mode=body.anchor_before_mode.value,
+        generated=GeneratedDoc(
+            shape=spec.shape.value,
+            width_mm=spec.width_mm,
+            depth_mm=spec.depth_mm,
+            slope_deg=spec.slope_deg,
+            amplitude_mm=spec.amplitude_mm,
+            wavelength_mm=spec.wavelength_mm,
+            height_mm=spec.height_mm,
+            direction_deg=spec.direction_deg,
+        ),
+    )
+
+
+def _generated_spec(
+    entry: BodyDoc, gen: GeneratedDoc, warnings: list[str]
+) -> tuple[SurfaceSpec, Transform] | None:
+    """A generated surface's shape and placement from its file entry, or None (with a warning).
+
+    The entry is untrusted: ``SurfaceSpec`` re-checks every value, and the caller
+    checks the mesh size (``surface_triangle_count``) before building anything.
+    """
+    try:
+        spec = SurfaceSpec(
+            Shape(gen.shape),
+            gen.width_mm,
+            gen.depth_mm,
+            slope_deg=gen.slope_deg,
+            amplitude_mm=gen.amplitude_mm,
+            wavelength_mm=gen.wavelength_mm,
+            height_mm=gen.height_mm,
+            direction_deg=gen.direction_deg,
+        )
+        return spec, _placement(entry.matrix)
+    except ValueError as exc:
+        warnings.append(f"{clean_text(entry.name) or 'surface'}: not restored ({exc})")
+        return None
+
+
+def _generated_body(entry: BodyDoc, spec: SurfaceSpec, transform: Transform) -> Body:
+    """Build a generated surface body from its checked shape and placement."""
+    mesh = surface_mesh(spec)
+    return Body(
+        id=entry.id,
+        name=clean_text(entry.name) or "surface",
+        kind=BodyKind(entry.kind),
+        role=Role(entry.role),
+        mesh=mesh,
+        face_ids=np.zeros(len(mesh.faces), dtype=np.int32),
+        transform=transform,
+        visible=entry.visible,
+        anchor_mode=AnchorMode(entry.anchor_mode),
+        anchor_before_mode=AnchorBeforeMode(entry.anchor_before_mode),
+        generated=spec,
+    )
+
+
 def open_project_file(
     path: Path,
     folder: Path,
@@ -179,8 +253,30 @@ def open_project_file(
     built: dict[int, Body] = {}  # doc position -> body, to keep the saved order
     triangles = 0
     groups: dict[tuple[str, str], list[int]] = {}
+    generated = 0
     for position, entry in enumerate(doc.bodies):
-        groups.setdefault((entry.source, entry.up_axis), []).append(position)
+        if entry.generated is not None:
+            # Security review (2026-12-19): the budget, deadline and cancel apply
+            # here too, checked before any mesh is built.
+            if cancel is not None and cancel.is_set():
+                raise ProjectFileError(f"{path.name}: opening was cancelled")
+            name = clean_text(entry.name) or "surface"
+            if time.monotonic() - started > deadline_s:
+                warnings.append(f"{name}: not restored (the project took too long)")
+                continue
+            placed = _generated_spec(entry, entry.generated, warnings)
+            if placed is None:
+                continue
+            cost = surface_triangle_count(placed[0])
+            generated += 1
+            if generated > MAX_GENERATED_BODIES or triangles + cost > MAX_PROJECT_TRIANGLES:
+                warnings.append(f"{name}: not restored (the project is too large)")
+                continue
+            built[position] = _generated_body(entry, *placed)
+            triangles += cost
+            continue
+        if entry.source is not None:
+            groups.setdefault((entry.source, entry.up_axis), []).append(position)
     for (source_id, up_axis), positions in groups.items():
         if cancel is not None and cancel.is_set():
             raise ProjectFileError(f"{path.name}: opening was cancelled")
@@ -223,7 +319,7 @@ def open_project_file(
                 mesh=imported.mesh,
                 face_ids=imported.face_ids,
                 transform=transform,
-                source=SourceRef(entry.source, entry.body_index, entry.up_axis),
+                source=SourceRef(source_id, entry.body_index, entry.up_axis),
                 visible=entry.visible,
                 anchor_faces=frozenset(entry.anchor_faces),
                 anchor_triangles=anchor_tris,

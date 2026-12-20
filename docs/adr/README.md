@@ -26,5 +26,6 @@ Statuses: `Proposed`, `Accepted`, `Superseded by NNNN`. Never edit an accepted A
 | [0018](0018-owner-novel-support-method.md) | Fin supports, bridged by wave overhangs | Proposed (strategies chosen by a coupon print) |
 | [0019](0019-supports-cut-by-the-layer-field.md) | Supports as generated bodies, cut by the layer field; the layer field everywhere | Accepted 2026-12-12 |
 | [0020](0020-organic-tree-supports.md) | Comprehensive (organic) tree supports, after OrcaSlicer | Proposed (stub, future stage) |
+| [0021](0021-generated-anchor-surfaces.md) | Generated anchor surfaces, saved as shapes | Accepted 2026-12-19 |
 
 New ADRs start from the [template](0000-template.md).
