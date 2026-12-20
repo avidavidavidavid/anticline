@@ -553,6 +553,8 @@ class PlacementView(QtWidgets.QWidget):
         self.role_combo.blockSignals(True)
         self.role_combo.setCurrentIndex(max(0, self.role_combo.findData(body.role.value)))
         self.role_combo.blockSignals(False)
+        # Generated surfaces are always anchors (ADR-0021; a project file refuses others).
+        self.role_combo.setEnabled(body.generated is None)
         self.mode_combo.blockSignals(True)
         self.mode_combo.setCurrentIndex(max(0, self.mode_combo.findData(body.anchor_mode.value)))
         self.mode_combo.blockSignals(False)

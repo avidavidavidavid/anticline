@@ -138,3 +138,12 @@ def test_export_writes_the_selected_surface(
     win._export_surface_step()
     text = target.read_text(encoding="ascii")
     assert "B_SPLINE_SURFACE_WITH_KNOTS" in text
+
+
+def test_a_generated_surface_stays_an_anchor(win: Any) -> None:
+    win.add_surface(Shape.WAVE)
+    (surface,) = _surfaces(win)
+    win.placement_view.show_body(surface)
+    assert not win.placement_view.role_combo.isEnabled()
+    win._role_chosen("part")  # even if a role arrives anyway
+    assert _surfaces(win)[0].role is Role.ANCHOR

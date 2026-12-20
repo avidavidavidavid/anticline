@@ -406,9 +406,11 @@ def _validate(doc: ProjectDoc) -> None:
         if body.generated is None:
             if body.source not in known:
                 raise ProjectFileError(f"body {body.id!r} refers to an unknown source")
-        elif body.source is not None or body.kind != "surface":
+        elif doc.schema_version < 2:
+            raise ProjectFileError(f"body {body.id!r}: generated surfaces need schema 2")
+        elif body.source is not None or body.kind != "surface" or body.role != "anchor":
             raise ProjectFileError(
-                f"body {body.id!r}: a generated surface has no source and is a surface"
+                f"body {body.id!r}: a generated surface has no source and is an anchor surface"
             )
         if len(body.matrix) != 16 or body.body_index < 0:
             raise ProjectFileError(f"body {body.id!r} has a malformed placement")

@@ -1562,6 +1562,9 @@ class MainWindow(QtWidgets.QMainWindow):
         body_id = self.selected_id
         if body_id is None:
             return
+        if self.project.plate.body(body_id).generated is not None:
+            self.refresh_project()  # generated surfaces are always anchors (ADR-0021)
+            return
         try:
             chosen = Role(role)
         except ValueError:

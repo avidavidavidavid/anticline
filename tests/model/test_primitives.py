@@ -17,6 +17,7 @@ from anticline.model.body import Body, BodyKind, Role, body_from_mesh
 from anticline.model.placement import set_position
 from anticline.model.primitives import (
     FIT_MARGIN_MM,
+    FLAT_MM,
     MAX_CELLS,
     Shape,
     SurfaceSpec,
@@ -311,10 +312,11 @@ def test_barrel_direction_zero(w: float, d: float, frac: float) -> None:
             dtype=np.float64,
         )
     )
-    assert z[0] == pytest.approx(h, abs=1e-9)
+    crest = h if abs(h) >= FLAT_MM else 0.0  # a barrel under FLAT_MM is flat by design
+    assert z[0] == pytest.approx(crest, abs=1e-9)
     # Constant along the direction of the barrel (x), zero at the far edges (y = +-b).
-    assert z[1] == pytest.approx(h, abs=1e-9)
-    assert z[2] == pytest.approx(h, abs=1e-9)
+    assert z[1] == pytest.approx(crest, abs=1e-9)
+    assert z[2] == pytest.approx(crest, abs=1e-9)
     assert z[3] == pytest.approx(0.0, abs=1e-9)
     assert z[4] == pytest.approx(0.0, abs=1e-9)
     assert z[5] == pytest.approx(0.0, abs=1e-9)

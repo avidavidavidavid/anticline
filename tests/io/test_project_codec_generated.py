@@ -160,3 +160,70 @@ def test_the_largest_allowed_surface_stays_within_the_mesh_cap(tmp_path: Path) -
     opened = open_project_file(_write(tmp_path, (big,)), _out(tmp_path))
     (body,) = opened.project.plate.bodies
     assert len(body.mesh.faces) <= 2 * MAX_CELLS * MAX_CELLS
+
+
+# ---------------------------------------------------- security review (SEC-049)
+
+
+def test_generated_surfaces_stop_at_the_triangle_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every max-size surface costs 320,000 triangles; the budget is checked before building."""
+    from anticline.io import project_codec
+
+    monkeypatch.setattr(project_codec, "MAX_PROJECT_TRIANGLES", 1_000_000)
+    entries = tuple(
+        msgspec.convert(
+            _generated_entry(f"big-{i}", width_mm=1000.0, depth_mm=1000.0, slope_deg=1.0),
+            BodyDoc,
+        )
+        for i in range(10)
+    )
+    opened = open_project_file(_write(tmp_path, entries), _out(tmp_path))
+    assert len(opened.project.plate.bodies) == 3  # 3 x 320,000 fits, a 4th would not
+    assert len(opened.warnings) == 7
+    assert all("too large" in w for w in opened.warnings)
+
+
+def test_generated_surfaces_stop_at_the_body_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from anticline.io import project_codec
+
+    monkeypatch.setattr(project_codec, "MAX_GENERATED_BODIES", 2)
+    entries = tuple(msgspec.convert(_generated_entry(f"s-{i}"), BodyDoc) for i in range(5))
+    opened = open_project_file(_write(tmp_path, entries), _out(tmp_path))
+    assert [b.id for b in opened.project.plate.bodies] == ["s-0", "s-1"]
+    assert len(opened.warnings) == 3
+
+
+def test_cancel_stops_before_generated_surfaces_are_built(tmp_path: Path) -> None:
+    import threading
+
+    cancel = threading.Event()
+    cancel.set()
+    path = _write(tmp_path, (msgspec.convert(_generated_entry("s"), BodyDoc),))
+    with pytest.raises(ProjectFileError, match="cancelled"):
+        open_project_file(path, _out(tmp_path), cancel=cancel)
+
+
+def test_a_schema_1_file_cannot_carry_generated_surfaces(tmp_path: Path) -> None:
+    doc = ProjectDoc(
+        schema_version=1,
+        machine_id="a1_mini",
+        plate_type="textured_pei",
+        bodies=(msgspec.convert(_generated_entry("old"), BodyDoc),),
+        sources=(),
+    )
+    path = tmp_path / "old.anticline"
+    write_project(path, doc, {})
+    with pytest.raises(ProjectFileError, match="schema 2"):
+        open_project_file(path, _out(tmp_path))
+
+
+def test_a_generated_surface_must_be_an_anchor(tmp_path: Path) -> None:
+    entry = _generated_entry("part")
+    entry["role"] = "part"
+    path = _write(tmp_path, (msgspec.convert(entry, BodyDoc),))
+    with pytest.raises(ProjectFileError, match="anchor surface"):
+        open_project_file(path, _out(tmp_path))

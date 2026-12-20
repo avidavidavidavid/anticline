@@ -52,7 +52,7 @@ DEFAULT_LIMIT_SHARE: Final = 0.6
 """A new surface's steepest slope is at most this share of the printer's limit."""
 SLOPE_SAMPLES: Final = 201
 """Grid samples along each side when finding a surface's steepest slope."""
-FLAT_MM: Final = 1e-6
+FLAT_MM: Final = 1e-3
 """A barrel lower than this is flat: its arc radius (span² / 2h) would overflow to
 infinity for a microscopic height, which a project file could ask for."""
 
@@ -244,6 +244,29 @@ def _field(
     return spec.amplitude_mm * np.cos(w * r), dzdr * x / safe, dzdr * y / safe
 
 
+def grid_cells(spec: SurfaceSpec, spacing_mm: float = SPACING_MM) -> tuple[int, int]:
+    """(cells along x, cells along y) of the surface's mesh, each 1..``MAX_CELLS``.
+
+    Raises:
+        ValueError: If ``spacing_mm`` is not positive.
+    """
+    if not spacing_mm > 0.0:
+        raise ValueError("grid spacing must be positive")
+    nx = min(max(1, math.ceil(spec.width_mm / spacing_mm)), MAX_CELLS)
+    ny = min(max(1, math.ceil(spec.depth_mm / spacing_mm)), MAX_CELLS)
+    return nx, ny
+
+
+def surface_triangle_count(spec: SurfaceSpec, spacing_mm: float = SPACING_MM) -> int:
+    """How many triangles ``surface_mesh`` will make, without building it.
+
+    Used to keep a project within its triangle budget before any mesh is built
+    (security review, 2026-12-19).
+    """
+    nx, ny = grid_cells(spec, spacing_mm)
+    return 2 * nx * ny
+
+
 def surface_mesh(spec: SurfaceSpec, spacing_mm: float = SPACING_MM) -> TriMesh:
     """The surface as a triangle grid in the body's own frame, centred on the origin.
 
@@ -259,10 +282,7 @@ def surface_mesh(spec: SurfaceSpec, spacing_mm: float = SPACING_MM) -> TriMesh:
     Complexity:
         O(nx · ny), at most ``MAX_CELLS``² cells.
     """
-    if not spacing_mm > 0.0:
-        raise ValueError("grid spacing must be positive")
-    nx = min(max(1, math.ceil(spec.width_mm / spacing_mm)), MAX_CELLS)
-    ny = min(max(1, math.ceil(spec.depth_mm / spacing_mm)), MAX_CELLS)
+    nx, ny = grid_cells(spec, spacing_mm)
     a, b = spec.width_mm / 2.0, spec.depth_mm / 2.0
     x, y = np.meshgrid(np.linspace(-a, a, nx + 1), np.linspace(-b, b, ny + 1))
     z = _field(spec, x.ravel(), y.ravel())[0]

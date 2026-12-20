@@ -37,7 +37,7 @@ from anticline.io.project_file import (
     write_project,
 )
 from anticline.model.body import AnchorBeforeMode, AnchorMode, Body, BodyKind, Role, SourceRef
-from anticline.model.primitives import Shape, SurfaceSpec, surface_mesh
+from anticline.model.primitives import Shape, SurfaceSpec, surface_mesh, surface_triangle_count
 from anticline.model.project import Plate, Project
 from anticline.model.transform import Transform
 from anticline.settings.catalog import MACHINE_GCODE_KEYS
@@ -47,6 +47,8 @@ from anticline.settings.schema import SettingError
 from anticline.settings.session import SettingsSession
 
 MAX_PROJECT_TRIANGLES: Final = 20_000_000
+MAX_GENERATED_BODIES: Final = 64
+"""Generated surfaces restored from one project at most (a real plate needs a few)."""
 """Triangles kept across all sources of an opened project (SEC-019)."""
 MAX_OFFSET_MM: Final = 1e6
 SCALE_RANGE: Final = (1e-3, 1e3)
@@ -170,13 +172,14 @@ def _generated_doc(body: Body, spec: SurfaceSpec) -> BodyDoc:
     )
 
 
-def _generated_body(entry: BodyDoc, gen: GeneratedDoc, warnings: list[str]) -> Body | None:
-    """Rebuild a generated surface from its file entry, or None (with a warning).
+def _generated_spec(
+    entry: BodyDoc, gen: GeneratedDoc, warnings: list[str]
+) -> tuple[SurfaceSpec, Transform] | None:
+    """A generated surface's shape and placement from its file entry, or None (with a warning).
 
-    The entry is untrusted: ``SurfaceSpec`` re-checks every value and
-    ``surface_mesh`` caps the grid, so the mesh stays small whatever the file says.
+    The entry is untrusted: ``SurfaceSpec`` re-checks every value, and the caller
+    checks the mesh size (``surface_triangle_count``) before building anything.
     """
-    name = clean_text(entry.name) or "surface"
     try:
         spec = SurfaceSpec(
             Shape(gen.shape),
@@ -188,14 +191,18 @@ def _generated_body(entry: BodyDoc, gen: GeneratedDoc, warnings: list[str]) -> B
             height_mm=gen.height_mm,
             direction_deg=gen.direction_deg,
         )
-        transform = _placement(entry.matrix)
+        return spec, _placement(entry.matrix)
     except ValueError as exc:
-        warnings.append(f"{name}: not restored ({exc})")
+        warnings.append(f"{clean_text(entry.name) or 'surface'}: not restored ({exc})")
         return None
+
+
+def _generated_body(entry: BodyDoc, spec: SurfaceSpec, transform: Transform) -> Body:
+    """Build a generated surface body from its checked shape and placement."""
     mesh = surface_mesh(spec)
     return Body(
         id=entry.id,
-        name=name,
+        name=clean_text(entry.name) or "surface",
         kind=BodyKind(entry.kind),
         role=Role(entry.role),
         mesh=mesh,
@@ -246,12 +253,27 @@ def open_project_file(
     built: dict[int, Body] = {}  # doc position -> body, to keep the saved order
     triangles = 0
     groups: dict[tuple[str, str], list[int]] = {}
+    generated = 0
     for position, entry in enumerate(doc.bodies):
         if entry.generated is not None:
-            body = _generated_body(entry, entry.generated, warnings)
-            if body is not None:
-                triangles += len(body.mesh.faces)
-                built[position] = body
+            # Security review (2026-12-19): the budget, deadline and cancel apply
+            # here too, checked before any mesh is built.
+            if cancel is not None and cancel.is_set():
+                raise ProjectFileError(f"{path.name}: opening was cancelled")
+            name = clean_text(entry.name) or "surface"
+            if time.monotonic() - started > deadline_s:
+                warnings.append(f"{name}: not restored (the project took too long)")
+                continue
+            placed = _generated_spec(entry, entry.generated, warnings)
+            if placed is None:
+                continue
+            cost = surface_triangle_count(placed[0])
+            generated += 1
+            if generated > MAX_GENERATED_BODIES or triangles + cost > MAX_PROJECT_TRIANGLES:
+                warnings.append(f"{name}: not restored (the project is too large)")
+                continue
+            built[position] = _generated_body(entry, *placed)
+            triangles += cost
             continue
         if entry.source is not None:
             groups.setdefault((entry.source, entry.up_axis), []).append(position)

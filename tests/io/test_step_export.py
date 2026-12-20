@@ -77,3 +77,32 @@ def test_a_rotated_placement_is_exported_rotated(tmp_path: Path) -> None:
     world = body.mesh.vertices
     back = (world - matrix[:3, 3]) @ matrix[:3, :3]  # into the surface's own frame
     np.testing.assert_allclose(spec.height_at(back[:, :2]), back[:, 2], atol=0.005)
+
+
+def test_waves_too_fine_for_the_control_net_are_refused() -> None:
+    fine = SurfaceSpec(Shape.WAVE, 1000.0, 1000.0, amplitude_mm=0.1, wavelength_mm=5.0)
+    with pytest.raises(StepExportError, match="too fine"):
+        surface_step_text(fine, PLACED)
+
+
+def test_export_leaves_no_temporary_file(tmp_path: Path) -> None:
+    export_surface_step(default_spec(Shape.DOME, 20.0, 20.0), PLACED, tmp_path / "dome.step")
+    assert [p.name for p in tmp_path.iterdir()] == ["dome.step"]
+
+
+def test_a_failed_write_keeps_the_old_file_and_no_temporary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    target = tmp_path / "keep.step"
+    target.write_text("old", encoding="ascii")
+
+    def broken(_src: str, _dst: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", broken)
+    with pytest.raises(OSError, match="disk full"):
+        export_surface_step(default_spec(Shape.DOME, 20.0, 20.0), PLACED, target)
+    assert target.read_text(encoding="ascii") == "old"
+    assert [p.name for p in tmp_path.iterdir()] == ["keep.step"]

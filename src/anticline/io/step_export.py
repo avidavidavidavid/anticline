@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import datetime
 import math
+import os
+import tempfile
 from pathlib import Path
 from typing import Final
 
@@ -41,6 +43,8 @@ CONTROL_SPACING_MM: Final = 1.5
 MIN_CONTROL: Final = 8
 MAX_CONTROL: Final = 100
 """Control points per side: a 100 x 100 net is about 1 MB of STEP."""
+MIN_POINTS_PER_WAVE: Final = 4.0
+"""Control points per wavelength below which a wave would alias (security review)."""
 
 
 class StepExportError(ValueError):
@@ -62,7 +66,17 @@ def export_surface_step(
         StepExportError: If the placement is degenerate or the fit fails.
         OSError: If the file can't be written.
     """
-    path.write_text(surface_step_text(spec, placement, name, path.name), encoding="ascii")
+    text = surface_step_text(spec, placement, name, path.name)
+    # Written beside the target and moved into place, so a failed write never
+    # leaves a half-written file (security review, 2026-12-19).
+    handle, temp = tempfile.mkstemp(prefix=".anticline-", suffix=".step", dir=path.parent)
+    try:
+        with os.fdopen(handle, "w", encoding="ascii", newline="\n") as out:
+            out.write(text)
+        os.replace(temp, path)
+    except BaseException:
+        Path(temp).unlink(missing_ok=True)
+        raise
 
 
 def surface_step_text(
@@ -72,6 +86,18 @@ def surface_step_text(
     nu = _count(spec.width_mm)
     nv = _count(spec.depth_mm)
     a, b = spec.width_mm / 2.0, spec.depth_mm / 2.0
+    spacing = max(spec.width_mm / (nu - DEGREE), spec.depth_mm / (nv - DEGREE))
+    if (
+        spec.shape.value in ("wave", "ripple")
+        and spec.wavelength_mm < MIN_POINTS_PER_WAVE * spacing
+    ):
+        need = spec.wavelength_mm / MIN_POINTS_PER_WAVE
+        size = max(spec.width_mm, spec.depth_mm)
+        raise StepExportError(
+            f"the waves are too fine to export at this size: a {spec.wavelength_mm:g} mm "
+            f"wavelength needs control points every {need:g} mm, but a {size:g} mm surface "
+            f"gets one every {spacing:.2g} mm. Make the surface smaller or the waves longer"
+        )
     knots_u, gu = _clamped_knots(nu, -a, a)
     knots_v, gv = _clamped_knots(nv, -b, b)
     xx, yy = np.meshgrid(gu, gv, indexing="ij")
