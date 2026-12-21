@@ -54,6 +54,57 @@ jobs:
           }
           "version=$version" >> $env:GITHUB_OUTPUT
 
+      # Inno Setup first, so a failure shows in minutes, not after the app build.
+      # The installer is waited on with a time limit (WaitForExit), not with
+      # Start-Process -Wait: twice (2026-12-21) a per-user install hung for over
+      # 40 minutes before writing its log. On a timeout the step prints the
+      # installer's processes and window titles, then tries a machine-wide install
+      # (as Chocolatey installs it). The build step uses whichever ISCC.exe exists.
+      - name: Install Inno Setup (hash-checked)
+        shell: pwsh
+        timeout-minutes: 12
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          Invoke-WebRequest $env:INNO_URL -OutFile innosetup.exe -ErrorAction Stop
+          $hash = (Get-FileHash innosetup.exe -Algorithm SHA256).Hash
+          if ($hash -ne $env:INNO_SHA256) { throw "Inno Setup hash mismatch: $hash" }
+          Write-Host "Downloaded and hash-checked."
+          function Install-Inno([string[]] $mode, [string] $log) {
+            $argList = @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/LOG=$log") + $mode
+            $p = Start-Process (Resolve-Path innosetup.exe) -PassThru -ArgumentList $argList
+            if ($p.WaitForExit(180000)) {
+              Write-Host "Installer ($mode) exited with $($p.ExitCode)."
+              if (Test-Path $log) { Get-Content $log -Tail 15 }
+              return
+            }
+            Write-Host "Installer ($mode) still running after 3 minutes. Processes:"
+            Get-CimInstance Win32_Process |
+              Where-Object { $_.Name -match "setup|\.tmp|inno" } |
+              Format-Table ProcessId, ParentProcessId, Name, CommandLine -AutoSize |
+              Out-String -Width 400 | Write-Host
+            Get-Process | Where-Object { $_.MainWindowTitle } |
+              Format-Table Id, ProcessName, MainWindowTitle -AutoSize |
+              Out-String -Width 200 | Write-Host
+            if (Test-Path $log) { Get-Content $log -Tail 40 } else { Write-Host "No log file." }
+            Get-CimInstance Win32_Process |
+              Where-Object { $_.Name -match "setup|\.tmp|inno" } |
+              ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+          }
+          Install-Inno @("/CURRENTUSER") (Join-Path $env:RUNNER_TEMP "inno-user.log")
+          $candidates = @(
+            (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
+            (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"),
+            (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe")
+          )
+          $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            Install-Inno @("/ALLUSERS") (Join-Path $env:RUNNER_TEMP "inno-all.log")
+            $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw "Inno Setup did not install" }
+          Write-Host "ISCC: $iscc"
+          "ISCC=$iscc" >> $env:GITHUB_ENV
+
       - name: Install dependencies (from the lock, exactly)
         run: uv sync --locked
 
@@ -72,43 +123,12 @@ jobs:
       # is done: sign every .exe, .dll and .pyd under out\dist\Anticline before the
       # installer packs them, then sign the installer after the next step.
 
-      # Waits on the installer process itself with a time limit, not with
-      # Start-Process -Wait: twice (2026-12-21) this step hung for over 40 minutes
-      # with no output, and -Wait also waits for any process the installer leaves
-      # running. The installer's own log is printed if it fails or times out.
-      - name: Install Inno Setup (hash-checked)
-        shell: pwsh
-        timeout-minutes: 10
-        run: |
-          $ProgressPreference = "SilentlyContinue"
-          Invoke-WebRequest $env:INNO_URL -OutFile innosetup.exe -ErrorAction Stop
-          $hash = (Get-FileHash innosetup.exe -Algorithm SHA256).Hash
-          if ($hash -ne $env:INNO_SHA256) { throw "Inno Setup hash mismatch: $hash" }
-          Write-Host "Downloaded and hash-checked."
-          $log = Join-Path $env:RUNNER_TEMP "inno-install.log"
-          $p = Start-Process innosetup.exe -PassThru -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/SP-","/CURRENTUSER","/LOG=$log"
-          if (-not $p.WaitForExit(300000)) {
-            if (Test-Path $log) { Get-Content $log -Tail 60 }
-            $p.Kill($true)
-            throw "Inno Setup install timed out"
-          }
-          if ($p.ExitCode -ne 0) {
-            if (Test-Path $log) { Get-Content $log -Tail 60 }
-            throw "Inno Setup install failed: $($p.ExitCode)"
-          }
-          $iscc = Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) {
-            if (Test-Path $log) { Get-Content $log -Tail 60 }
-            throw "ISCC.exe not found at $iscc"
-          }
-          Write-Host "Installed."
-
       - name: Build the installer
         shell: pwsh
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=$env:VERSION" packaging\anticline.iss
+          & $env:ISCC /Q "/DAppVersion=$env:VERSION" packaging\anticline.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
 
       - name: Zip and checksums
