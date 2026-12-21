@@ -12,7 +12,7 @@ from PySide6 import QtWidgets
 from pytestqt.qtbot import QtBot
 
 from anticline.io.step_mesh import TriMesh
-from anticline.model.anchors import grow_region, selection_spread_deg
+from anticline.model.anchors import grow_region, selection_slope_limit_deg
 from anticline.model.body import Body, body_from_mesh
 from anticline.model.placement import face_region
 from anticline.settings.prefs import AnchorSelectionPrefs, anchor_selection_prefs, load_prefs
@@ -70,10 +70,10 @@ def win(qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
 
 def _grown(win: Any) -> frozenset[int]:
     body = win.project.plate.body("dome")
-    spread = selection_spread_deg(True, None, win._slope_limit_deg())
+    spread = selection_slope_limit_deg(True, None, win._slope_limit_deg())
     assert spread is not None
     return frozenset(
-        int(i) for i in np.flatnonzero(grow_region(body, _centre(body), spread_deg=spread))
+        int(i) for i in np.flatnonzero(grow_region(body, _centre(body), max_slope_deg=spread))
     )
 
 
@@ -100,7 +100,7 @@ def test_expansion_off_picks_the_flat_region(win: Any) -> None:
 
 def test_a_lower_user_limit_picks_less(win: Any) -> None:
     body = win.project.plate.body("dome")
-    win.set_anchor_selection(AnchorSelectionPrefs(spread_limit_deg=2.0))
+    win.set_anchor_selection(AnchorSelectionPrefs(slope_limit_deg=2.0))
     win.arm_anchor_face(True)
     win._picked("dome", _centre(body))
     picked = win.project.plate.body("dome").anchor_triangles
@@ -160,12 +160,10 @@ def test_the_preview_follows_the_expansion_setting(win: Any) -> None:
 
 
 def test_the_anchor_selection_is_saved_and_read_back(win: Any) -> None:
-    win.set_anchor_selection(AnchorSelectionPrefs(expand=False, spread_limit_deg=6.0))
+    win.set_anchor_selection(AnchorSelectionPrefs(expand=False, slope_limit_deg=6.0))
     loaded, warnings = load_prefs(win._startup.user_dir)
     assert warnings == ()
-    assert anchor_selection_prefs(loaded) == AnchorSelectionPrefs(
-        expand=False, spread_limit_deg=6.0
-    )
+    assert anchor_selection_prefs(loaded) == AnchorSelectionPrefs(expand=False, slope_limit_deg=6.0)
 
 
 def test_the_gear_opens_the_preferences_and_applies_them(
@@ -197,17 +195,17 @@ def test_the_dialog_shows_the_printer_limit_as_the_default(qtbot: QtBot) -> None
     dialog = PreferencesDialog(None, AnchorSelectionPrefs(), 11.5)
     qtbot.addWidget(dialog)
     assert dialog.expand_check.isChecked()
-    assert dialog.spread_spin.value() == 0.0
-    assert "11.5" in dialog.spread_spin.specialValueText()
-    assert dialog.selection() == AnchorSelectionPrefs(expand=True, spread_limit_deg=None)
+    assert dialog.slope_spin.value() == 0.0
+    assert "11.5" in dialog.slope_spin.specialValueText()
+    assert dialog.selection() == AnchorSelectionPrefs(expand=True, slope_limit_deg=None)
 
 
 def test_the_dialog_returns_a_lower_limit_and_disables_it_with_the_toggle(qtbot: QtBot) -> None:
-    dialog = PreferencesDialog(None, AnchorSelectionPrefs(spread_limit_deg=8.0), None)
+    dialog = PreferencesDialog(None, AnchorSelectionPrefs(slope_limit_deg=8.0), None)
     qtbot.addWidget(dialog)
-    assert "not measured" in dialog.spread_spin.specialValueText()
-    assert dialog.selection().spread_limit_deg == 8.0
-    dialog.spread_spin.setValue(4.0)
+    assert "not measured" in dialog.slope_spin.specialValueText()
+    assert dialog.selection().slope_limit_deg == 8.0
+    dialog.slope_spin.setValue(4.0)
     dialog.expand_check.setChecked(False)
-    assert not dialog.spread_spin.isEnabled()
-    assert dialog.selection() == AnchorSelectionPrefs(expand=False, spread_limit_deg=4.0)
+    assert not dialog.slope_spin.isEnabled()
+    assert dialog.selection() == AnchorSelectionPrefs(expand=False, slope_limit_deg=4.0)
