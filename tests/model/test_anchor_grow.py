@@ -16,7 +16,7 @@ from anticline.model import anchors
 from anticline.model.anchors import (
     anchor_region,
     grow_region,
-    selection_spread_deg,
+    selection_slope_limit_deg,
     toggle_anchor_face,
     toggle_anchor_region,
     triangle_adjacency,
@@ -121,14 +121,14 @@ def test_a_noisy_nearly_flat_plane_is_picked_whole(seed: int, noise: float, tria
     # far more than an exact-plane pick tolerates on a dense STL, far less than 3 deg.
     rng = np.random.default_rng(seed)
     body = _body(_grid(12, rng.uniform(-noise, noise, 13 * 13)))
-    region = grow_region(body, triangle, spread_deg=12.0)
+    region = grow_region(body, triangle, max_slope_deg=12.0)
     assert region.all()
 
 
 def test_growth_stops_at_a_box_edge() -> None:
     body = _body(make_box_mesh(20.0, 10.0, 5.0, (0.0, 0.0, 0.0)))
     top = 2  # triangles 2 and 3 form +Z (conftest)
-    region = grow_region(body, top, spread_deg=89.0)
+    region = grow_region(body, top, max_slope_deg=89.0)
     assert np.flatnonzero(region).tolist() == [2, 3]
 
 
@@ -141,7 +141,7 @@ def test_growth_stops_at_a_rounded_edge_by_the_spread_cap() -> None:
     height = np.repeat(profile[:, None], n + 1, axis=1)
     body = _body(_grid(n, height))
     seed = 0  # in the flat half (x < 20)
-    region = grow_region(body, seed, spread_deg=12.0)
+    region = grow_region(body, seed, max_slope_deg=12.0)
     slopes = _slopes(body)
     assert region[slopes < 1e-6].all()  # the whole flat half
     assert (slopes[region] <= 12.0 + 1e-9).all()  # nothing past the cap
@@ -151,7 +151,7 @@ def test_growth_stops_at_a_rounded_edge_by_the_spread_cap() -> None:
 def test_a_shallow_dome_is_followed_until_the_spread_cap() -> None:
     body = _dome()
     centre = _centre_triangle(body)
-    region = grow_region(body, centre, spread_deg=12.0)
+    region = grow_region(body, centre, max_slope_deg=12.0)
     slopes = _slopes(body)
     seed_slope = slopes[centre]
     assert seed_slope < 1.0
@@ -165,7 +165,7 @@ def test_a_shallow_dome_is_followed_until_the_spread_cap() -> None:
 def test_a_dome_is_not_followed_with_a_tiny_neighbour_angle() -> None:
     body = _dome()
     centre = _centre_triangle(body)
-    region = grow_region(body, centre, neighbour_deg=0.01, spread_deg=40.0)
+    region = grow_region(body, centre, neighbour_deg=0.01, max_slope_deg=40.0)
     assert region.sum() < 10
 
 
@@ -178,8 +178,8 @@ def test_a_dome_is_not_followed_with_a_tiny_neighbour_angle() -> None:
 def test_lowering_the_spread_never_grows_the_region(a: float, b: float, triangle: int) -> None:
     body = _dome()
     low, high = sorted((a, b))
-    small = grow_region(body, triangle, spread_deg=low)
-    large = grow_region(body, triangle, spread_deg=high)
+    small = grow_region(body, triangle, max_slope_deg=low)
+    large = grow_region(body, triangle, max_slope_deg=high)
     assert not (small & ~large).any()
 
 
@@ -192,36 +192,35 @@ def test_lowering_the_spread_never_grows_the_region(a: float, b: float, triangle
 def test_the_clicked_triangle_is_always_in_the_region(
     triangle: int, spread: float, neighbour: float
 ) -> None:
-    region = grow_region(_dome(), triangle, neighbour_deg=neighbour, spread_deg=spread)
+    region = grow_region(_dome(), triangle, neighbour_deg=neighbour, max_slope_deg=spread)
     assert region[triangle]
 
 
 def test_a_degenerate_seed_is_still_picked() -> None:
     vertices = np.array([[0, 0, 0], [1, 0, 0], [2, 0, 0], [0, 1, 0]], dtype=np.float64)
     faces = np.array([[0, 1, 2], [0, 1, 3]], dtype=np.int32)  # the first has no area
-    region = grow_region(_body(TriMesh(vertices, faces)), 0, spread_deg=10.0)
+    region = grow_region(_body(TriMesh(vertices, faces)), 0, max_slope_deg=10.0)
     assert region.tolist() == [True, False]
 
 
 def test_grow_region_rejects_an_out_of_range_triangle() -> None:
     body = _body(_grid(2))
     with pytest.raises(IndexError):
-        grow_region(body, 8, spread_deg=10.0)
+        grow_region(body, 8, max_slope_deg=10.0)
     with pytest.raises(IndexError):
-        grow_region(body, -1, spread_deg=10.0)
+        grow_region(body, -1, max_slope_deg=10.0)
 
 
-def test_the_spread_is_measured_as_placed() -> None:
-    # Tilt a fillet-plane so the seed's side is steep; growth is relative to the
-    # seed's normal, so the region doesn't change with placement.
-    n = 20
-    xs = np.linspace(0.0, 40.0, n + 1)
-    profile = np.where(xs < 20.0, 0.0, -((xs - 20.0) ** 2) / 100.0)
-    body = _body(_grid(n, np.repeat(profile[:, None], n + 1, axis=1)))
-    turned = set_rotation(body, (35.0, 10.0, 70.0), keep_on_plate=False)
-    assert np.array_equal(
-        grow_region(body, 0, spread_deg=12.0), grow_region(turned, 0, spread_deg=12.0)
-    )
+def test_the_slope_is_measured_from_the_bed_as_placed() -> None:
+    # A flat grid is picked whole; tilted past the limit, nothing can grow and the
+    # pick is the clicked triangle's flat region (here the whole plane again), but
+    # tilted under the limit it still grows across the whole grid.
+    body = _body(_grid(4))
+    whole = np.ones(len(body.mesh.faces), dtype=np.bool_)
+    gentle = set_rotation(body, (8.0, 0.0, 0.0), keep_on_plate=False)
+    assert np.array_equal(grow_region(gentle, 0, max_slope_deg=12.0), whole)
+    steep = set_rotation(body, (20.0, 0.0, 0.0), keep_on_plate=False)
+    assert np.array_equal(grow_region(steep, 0, max_slope_deg=12.0), face_region(steep, 0))
 
 
 def test_a_non_uniform_scale_changes_the_angles() -> None:
@@ -229,8 +228,8 @@ def test_a_non_uniform_scale_changes_the_angles() -> None:
     body = _dome()
     centre = _centre_triangle(body)
     tall = set_scale(body, (1.0, 1.0, 3.0), keep_on_plate=False)
-    assert grow_region(tall, centre, spread_deg=12.0).sum() < (
-        grow_region(body, centre, spread_deg=12.0).sum()
+    assert grow_region(tall, centre, max_slope_deg=12.0).sum() < (
+        grow_region(body, centre, max_slope_deg=12.0).sum()
     )
 
 
@@ -254,7 +253,8 @@ def test_anchor_region_with_spread_grows() -> None:
     body = _dome()
     centre = _centre_triangle(body)
     assert np.array_equal(
-        anchor_region(body, centre, spread_deg=12.0), grow_region(body, centre, spread_deg=12.0)
+        anchor_region(body, centre, max_slope_deg=12.0),
+        grow_region(body, centre, max_slope_deg=12.0),
     )
 
 
@@ -262,26 +262,26 @@ def test_anchor_region_keeps_whole_brep_faces() -> None:
     mesh = make_box_mesh(20.0, 10.0, 5.0, (0.0, 0.0, 0.0))
     face_ids = np.repeat(np.arange(6, dtype=np.int32), 2)
     body = body_from_mesh("b", "b", mesh, face_ids=face_ids)
-    region = anchor_region(body, 2, spread_deg=89.0)
+    region = anchor_region(body, 2, max_slope_deg=89.0)
     assert np.flatnonzero(region).tolist() == [2, 3]
-    toggled = toggle_anchor_face(body, 2, spread_deg=89.0)
+    toggled = toggle_anchor_face(body, 2, max_slope_deg=89.0)
     assert toggled.anchor_faces == frozenset({1})
     assert toggled.anchor_triangles == frozenset()
-    assert toggle_anchor_face(toggled, 3, spread_deg=89.0).anchor_faces == frozenset()
+    assert toggle_anchor_face(toggled, 3, max_slope_deg=89.0).anchor_faces == frozenset()
 
 
 def test_anchor_region_rejects_an_out_of_range_triangle() -> None:
     with pytest.raises(IndexError):
-        anchor_region(_body(_grid(2)), 99, spread_deg=5.0)
+        anchor_region(_body(_grid(2)), 99, max_slope_deg=5.0)
 
 
 def test_toggle_with_spread_adds_then_removes_the_grown_region() -> None:
     body = _dome()
     centre = _centre_triangle(body)
-    grown = {int(i) for i in np.flatnonzero(grow_region(body, centre, spread_deg=12.0))}
-    once = toggle_anchor_face(body, centre, spread_deg=12.0)
+    grown = {int(i) for i in np.flatnonzero(grow_region(body, centre, max_slope_deg=12.0))}
+    once = toggle_anchor_face(body, centre, max_slope_deg=12.0)
     assert once.anchor_triangles == frozenset(grown)
-    assert toggle_anchor_face(once, centre, spread_deg=12.0).anchor_triangles == frozenset()
+    assert toggle_anchor_face(once, centre, max_slope_deg=12.0).anchor_triangles == frozenset()
 
 
 def test_toggle_region_adds_when_only_part_is_anchored() -> None:
@@ -291,20 +291,20 @@ def test_toggle_region_adds_when_only_part_is_anchored() -> None:
     assert toggle_anchor_region(partly, region).anchor_triangles == frozenset({0, 1})
 
 
-# ------------------------------------------------------------------ selection_spread_deg
+# ------------------------------------------------------------------ selection_slope_limit_deg
 def test_spread_is_none_when_expansion_is_off() -> None:
-    assert selection_spread_deg(False, 5.0, 12.0) is None
+    assert selection_slope_limit_deg(False, 5.0, 12.0) is None
 
 
 def test_spread_defaults_to_the_printer_limit() -> None:
-    assert selection_spread_deg(True, None, 11.5) == 11.5
-    assert selection_spread_deg(True, 0.0, 11.5) == 11.5
+    assert selection_slope_limit_deg(True, None, 11.5) == 11.5
+    assert selection_slope_limit_deg(True, 0.0, 11.5) == 11.5
 
 
 def test_spread_falls_back_when_the_printer_limit_is_unknown() -> None:
-    assert selection_spread_deg(True, None, None) == anchors.FALLBACK_SPREAD_DEG
+    assert selection_slope_limit_deg(True, None, None) == anchors.FALLBACK_SLOPE_DEG
 
 
 def test_the_user_limit_only_lowers_the_spread() -> None:
-    assert selection_spread_deg(True, 5.0, 11.5) == 5.0
-    assert selection_spread_deg(True, 40.0, 11.5) == 11.5
+    assert selection_slope_limit_deg(True, 5.0, 11.5) == 5.0
+    assert selection_slope_limit_deg(True, 40.0, 11.5) == 11.5

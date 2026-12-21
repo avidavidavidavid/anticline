@@ -59,36 +59,40 @@ def set_modifier_walls(body: Body, wall_loops: int | None) -> Body:
     return dataclasses.replace(body, wall_loops=wall_loops)
 
 
-NEIGHBOUR_DEG: Final = 3.0
+NEIGHBOUR_DEG: Final = 10.0
 """Region growing: most a triangle's normal may turn from the neighbour it joins
-through, degrees. Small enough to stop at any real edge, large enough for the
-facets of a dense STL of a flat or gently curved surface (owner, 2026-12-20)."""
+through, degrees. Stops at real edges (walls meet a top at tens of degrees) while
+crossing the creases of a coarsely faceted surface: the Benchy's twisted gunwale
+top is long sliver triangles meeting at up to about 6.5 degrees, and its fillet
+facets turn 3 to 10 degrees each. The slope limit, not this step, bounds how far a
+pick climbs (owner, 2026-12-21); on the Benchy any step from 8 to 20 degrees gives
+the same picks."""
 
-FALLBACK_SPREAD_DEG: Final = 30.0
-"""Total-spread cap when the printer's slope limit isn't measured, degrees."""
+FALLBACK_SLOPE_DEG: Final = 30.0
+"""Slope limit for grown picks when the printer's limit isn't measured, degrees."""
 
 
-def selection_spread_deg(
+def selection_slope_limit_deg(
     expand: bool, user_limit_deg: float | None, printer_limit_deg: float | None
 ) -> float | None:
-    """The total-spread cap a pick grows to, or None for the exact flat region.
+    """The steepest slope a grown pick may reach, or None for the exact flat region.
 
     Args:
         expand: The "Expand anchor selections on meshes" preference.
-        user_limit_deg: The user's spread limit, degrees; None (or <= 0) for the
+        user_limit_deg: The user's slope limit, degrees; None (or <= 0) for the
             printer's limit.
         printer_limit_deg: The printer's layer-slope limit (S6), degrees, or None
-            if not measured (then ``FALLBACK_SPREAD_DEG``).
+            if not measured (then ``FALLBACK_SLOPE_DEG``).
 
     Returns:
         None when ``expand`` is off; otherwise the printer's limit, lowered to the
-        user's limit if that is smaller. The user's value only ever *reduces* the
-        spread (owner, 2026-12-20): a pick never grows past what the printer can
-        follow.
+        user's limit if that is smaller. The user's value only ever *lowers* the
+        limit (owner, 2026-12-20): a pick never grows onto a slope the printer
+        can't follow.
     """
     if not expand:
         return None
-    printer = FALLBACK_SPREAD_DEG if printer_limit_deg is None else printer_limit_deg
+    printer = FALLBACK_SLOPE_DEG if printer_limit_deg is None else printer_limit_deg
     if user_limit_deg is None or not user_limit_deg > 0.0:
         return printer
     return min(user_limit_deg, printer)
@@ -210,27 +214,37 @@ def grow_region(
     triangle: int,
     *,
     neighbour_deg: float = NEIGHBOUR_DEG,
-    spread_deg: float,
+    max_slope_deg: float,
 ) -> NDArray[np.bool_]:
-    """Triangles reached from ``triangle`` across gently turning shared edges.
+    """Triangles reached from ``triangle`` across gently turning shared edges, up to a slope.
 
     Context:
         Owner request (2026-12-20): on a dense STL, the triangles of a surface that
         is flat in practice are not exactly coplanar, so the exact-plane pick
         (``face_region``) catches strange triangles or half a face. Growing the
         region across shared edges follows the surface instead, also round gentle
-        curves, and the total-spread cap stops it leaking down a side wall through
-        a rounded edge. Used for meshes without B-rep face ids only.
+        curves. Growth stops where the surface gets steeper than ``max_slope_deg``
+        measured from the bed plane (owner, 2026-12-21; first built as a spread
+        from the clicked triangle, which let a pick on a tilted triangle reach past
+        the printer's limit). So a click on a face that rises past the limit still
+        picks the part the printer can follow, and a rounded edge doesn't leak
+        down a side wall. Used for meshes without B-rep face ids only.
 
     Args:
         body: The body (its placement orients the normals).
         triangle: Index of the clicked triangle, the seed.
         neighbour_deg: Most a joining triangle's normal may differ from the
             neighbour it joins through, degrees.
-        spread_deg: Most any triangle's normal may differ from the seed's, degrees.
+        max_slope_deg: Steepest triangle the region may include, degrees from the
+            bed plane, as ``triangle_slopes`` measures it (the slope the info card
+            checks against the printer's limit).
 
     Returns:
-        bool (m,): the region; always contains ``triangle``.
+        bool (m,): the region; always contains ``triangle``. If the clicked
+        triangle is itself steeper than ``max_slope_deg``, nothing grows from it
+        and the result is its exact flat region (``face_region``, or the seed
+        alone if it has no area): the click still
+        marks something, and the card shows it as too steep.
 
     Raises:
         IndexError: If ``triangle`` is out of range.
@@ -238,14 +252,15 @@ def grow_region(
     Algorithm:
         Breadth-first flood over the edge adjacency (``triangle_adjacency``). A
         triangle u joins through a region neighbour t if angle(n_u, n_t) <=
-        ``neighbour_deg`` and angle(n_u, n_seed) <= ``spread_deg``. Each step
-        handles the whole frontier at once with numpy gathers.
+        ``neighbour_deg`` and slope(u) <= ``max_slope_deg``. Each step handles the
+        whole frontier at once with numpy gathers.
 
     Invariants:
         The result is the connected component of the seed in the graph whose
         edges pass both tests, so it doesn't depend on visiting order, and
-        lowering either angle never grows it. Degenerate (zero-area) triangles
-        have no normal and never join.
+        lowering either angle never grows it. No triangle but a too-steep seed
+        is steeper than ``max_slope_deg``. Degenerate (zero-area) triangles have
+        no normal and never join.
 
     Complexity:
         O(m log m) for the first call on a mesh (adjacency), then O(region + its
@@ -255,11 +270,14 @@ def grow_region(
     m = len(faces)
     if not 0 <= triangle < m:
         raise IndexError(f"triangle {triangle} is out of range (0..{m - 1})")
+    # Per triangle: may it be in the region at all? NaN (degenerate) compares False.
+    allowed = triangle_slopes(body) <= max_slope_deg
+    if not allowed[triangle]:
+        steep: NDArray[np.bool_] = face_region(body, triangle) | (np.arange(m) == triangle)
+        return steep
     adjacency = triangle_adjacency(faces)
     normals = world_unit_normals(body)
     cos_step = math.cos(math.radians(neighbour_deg))
-    # Per triangle: may it be in the region at all (within the spread of the seed)?
-    allowed = normals @ normals[triangle] >= math.cos(math.radians(spread_deg))
     region = np.zeros(m, dtype=np.bool_)
     region[triangle] = True
     frontier = np.array([triangle], dtype=np.int64)
@@ -283,19 +301,19 @@ def grow_region(
 
 
 def anchor_region(
-    body: Body, triangle: int, *, spread_deg: float | None = None
+    body: Body, triangle: int, *, max_slope_deg: float | None = None
 ) -> NDArray[np.bool_]:
     """The triangles a click on ``triangle`` toggles with the anchor-face tool.
 
     Args:
         body: The body under the pointer.
         triangle: Index of the clicked (or hovered) triangle.
-        spread_deg: Total-spread cap for region growing, degrees; None turns
-            growing off (the user preference) and picks the exact flat region.
+        max_slope_deg: Steepest slope a grown region may include, degrees; None
+            turns growing off (the user preference) and picks the exact flat region.
 
     Returns:
         bool (m,): the whole B-rep face when the mesh has face ids (STEP); else the
-        grown region (``grow_region``) or, with ``spread_deg`` None, the flat
+        grown region (``grow_region``) or, with ``max_slope_deg`` None, the flat
         region around the triangle (``face_region``, as Lay flat picks it).
 
     Raises:
@@ -303,9 +321,9 @@ def anchor_region(
     """
     if not 0 <= triangle < len(body.mesh.faces):
         raise IndexError(f"triangle {triangle} is out of range")
-    if spread_deg is None or int(body.face_ids[triangle]) != NO_FACE:
+    if max_slope_deg is None or int(body.face_ids[triangle]) != NO_FACE:
         return face_region(body, triangle)
-    return grow_region(body, triangle, spread_deg=spread_deg)
+    return grow_region(body, triangle, max_slope_deg=max_slope_deg)
 
 
 def toggle_anchor_region(body: Body, region: NDArray[np.bool_]) -> Body:
@@ -330,14 +348,14 @@ def toggle_anchor_region(body: Body, region: NDArray[np.bool_]) -> Body:
     return dataclasses.replace(body, anchor_triangles=frozenset(updated))
 
 
-def toggle_anchor_face(body: Body, triangle: int, *, spread_deg: float | None = None) -> Body:
+def toggle_anchor_face(body: Body, triangle: int, *, max_slope_deg: float | None = None) -> Body:
     """Mark the face under ``triangle`` as an anchor, or unmark it if it already is.
 
     Args:
         body: The body that was clicked.
         triangle: Index of the clicked triangle (from viewport picking).
-        spread_deg: For meshes without B-rep face ids: grow the region up to this
-            total spread (``grow_region``); None picks the exact flat region.
+        max_slope_deg: For meshes without B-rep face ids: grow the region up to
+            this slope (``grow_region``); None picks the exact flat region.
 
     Returns:
         The body with the face added to or removed from its anchors: the whole
@@ -347,7 +365,7 @@ def toggle_anchor_face(body: Body, triangle: int, *, spread_deg: float | None = 
     Raises:
         IndexError: If ``triangle`` is out of range.
     """
-    return toggle_anchor_region(body, anchor_region(body, triangle, spread_deg=spread_deg))
+    return toggle_anchor_region(body, anchor_region(body, triangle, max_slope_deg=max_slope_deg))
 
 
 @dataclass(frozen=True, slots=True)

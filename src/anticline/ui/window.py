@@ -44,7 +44,7 @@ from anticline.model.anchors import (
     anchor_card_lines,
     anchor_region,
     anchor_stats,
-    selection_spread_deg,
+    selection_slope_limit_deg,
     set_anchor_before_mode,
     set_anchor_mode,
     set_modifier_infill,
@@ -1475,10 +1475,10 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.arm_anchor_face(False)
                 return
             self.selected_id = body_id
-            spread = self._anchor_spread_deg()
+            limit = self._anchor_slope_limit_deg()
             self.commit(
                 self.project.edit_body(
-                    body_id, lambda b: toggle_anchor_face(b, triangle, spread_deg=spread)
+                    body_id, lambda b: toggle_anchor_face(b, triangle, max_slope_deg=limit)
                 )
             )
             self.viewport.set_info(["Anchor face: click faces to mark or unmark them", "Esc ends"])
@@ -1600,15 +1600,15 @@ class MainWindow(QtWidgets.QMainWindow):
             self._clear_anchor_preview()
             self._show_card(self.selected_id)
 
-    def _anchor_spread_deg(self) -> float | None:
-        """How far anchor picks on meshes grow (degrees), or None for the flat region.
+    def _anchor_slope_limit_deg(self) -> float | None:
+        """Steepest slope anchor picks on meshes grow onto (degrees); None: flat region.
 
         From the user's preferences (Preferences > Selection) and the selected
-        printer's layer-slope limit; see ``selection_spread_deg``.
+        printer's layer-slope limit; see ``selection_slope_limit_deg``.
         """
         selection = anchor_selection_prefs(self._prefs)
-        return selection_spread_deg(
-            selection.expand, selection.spread_limit_deg, self._slope_limit_deg()
+        return selection_slope_limit_deg(
+            selection.expand, selection.slope_limit_deg, self._slope_limit_deg()
         )
 
     def _hovered_face(self, body_id: str | None, triangle: int | None) -> None:
@@ -1616,10 +1616,10 @@ class MainWindow(QtWidgets.QMainWindow):
 
         Context:
             Owner request (2026-12-20): the preview shows the whole pick, including
-            the growth across gentle edges and the spread cap, so the user sees what
+            the growth across gentle edges up to the slope limit, so the user sees what
             a click will mark before clicking. The viewport throttles hover events
             (``HOVER_INTERVAL_S``); the region is recomputed only when the hovered
-            triangle, the body's mesh or placement, or the spread changes.
+            triangle, the body's mesh or placement, or the limit changes.
         """
         if not self._anchor_armed or body_id is None or triangle is None:
             self._clear_anchor_preview()
@@ -1632,17 +1632,17 @@ class MainWindow(QtWidgets.QMainWindow):
         if not 0 <= triangle < len(body.mesh.faces):
             self._clear_anchor_preview()
             return
-        spread = self._anchor_spread_deg()
+        limit = self._anchor_slope_limit_deg()
         key: tuple[object, ...] = (
             body_id,
             triangle,
             id(body.mesh),
             body.transform.matrix.tobytes(),
-            spread,
+            limit,
         )
         if self._anchor_preview is not None and self._anchor_preview[0] == key:
             return
-        region = anchor_region(body, triangle, spread_deg=spread)
+        region = anchor_region(body, triangle, max_slope_deg=limit)
         self._anchor_preview = (key, region)
         self.viewport.set_anchor_preview(body_id, region)
 
