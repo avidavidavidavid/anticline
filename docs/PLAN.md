@@ -890,6 +890,7 @@ Each stage ends with its exit criteria met, docs updated, a review pass, and sma
 - **Printers tab:** the third tab is now Printers (send to printer, later the printer's own web page).
 - The public repository starts from a fresh single-commit snapshot; the earlier history is kept offline.
 - **Generated anchor surfaces** ([ADR-0021](adr/0021-generated-anchor-surfaces.md)): six shapes from the plate toolbar, fitted to the selected part, saved as shapes (project schema 2), STEP export. Built before the Q-12 wave fix (owner).
+- **2026-12-21:** A1 mini Benchy with its cabin roof as an anchor printed a clean, smooth flat roof (owner: "very impressed"). Qidi ASA fin plate: wave beads too thick, rough undersides; next tests are a minimum wave bead thickness and ring overlap (Q-12). v0.1.0b2 released through the new workflow.
 - **2026-12-20: Windows installer** (Inno Setup, per-user, `.anticline` association) and a tag-driven release workflow; code signing via Azure Artifact Signing once the owner's identity validation completes ([research](research/installer-and-signing.md)).
 
 ### Phase 3+ (post-MVP roadmap, so the reach goals have a home)

@@ -228,6 +228,13 @@ Photos: `pictures of results/Fall LIne Fin Results/` (local), named by coupon.
 
 **Qidi, ASA, 3 variants, bridging layout** (`out/qidi/anticline_fin_coupons_3_asa.gcode`, completed 2026-12-15, 193 min): from the camera it looks like a failure, with heavy stringing and loose strands on the third coupon. Photos to follow once it is off the plate.
 
+**Qidi ASA plate, owner's look (2026-12-21):** the overhang undersides were rough; the wave beads looked **too thick**. The parts were discarded before photos (the camera shot above is the only record).
+
+**Next wave tests (owner, 2026-12-21):**
+- a **minimum extrusion thickness** for wave beads (a sweep of bead height/width), and
+- the **overlap** between neighbouring rings (a sweep).
+- Research later: other patterns for bottom surfaces over supports might beat concentric waves (owner's suspicion).
+
 **Decision (owner, 2026-12-19):** fix the wave overhang first. Fin supports stay available but are labelled "in development".
 
 ---
