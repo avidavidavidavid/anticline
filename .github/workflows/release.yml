@@ -24,6 +24,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 60
     env:
       REF_NAME: ${{ github.ref_name }}
       REF_TYPE: ${{ github.ref_type }}
@@ -71,14 +72,36 @@ jobs:
       # is done: sign every .exe, .dll and .pyd under out\dist\Anticline before the
       # installer packs them, then sign the installer after the next step.
 
+      # Waits on the installer process itself with a time limit, not with
+      # Start-Process -Wait: twice (2026-12-21) this step hung for over 40 minutes
+      # with no output, and -Wait also waits for any process the installer leaves
+      # running. The installer's own log is printed if it fails or times out.
       - name: Install Inno Setup (hash-checked)
         shell: pwsh
+        timeout-minutes: 10
         run: |
+          $ProgressPreference = "SilentlyContinue"
           Invoke-WebRequest $env:INNO_URL -OutFile innosetup.exe -ErrorAction Stop
           $hash = (Get-FileHash innosetup.exe -Algorithm SHA256).Hash
           if ($hash -ne $env:INNO_SHA256) { throw "Inno Setup hash mismatch: $hash" }
-          $p = Start-Process innosetup.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/CURRENTUSER" -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "Inno Setup install failed: $($p.ExitCode)" }
+          Write-Host "Downloaded and hash-checked."
+          $log = Join-Path $env:RUNNER_TEMP "inno-install.log"
+          $p = Start-Process innosetup.exe -PassThru -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/SP-","/CURRENTUSER","/LOG=$log"
+          if (-not $p.WaitForExit(300000)) {
+            if (Test-Path $log) { Get-Content $log -Tail 60 }
+            $p.Kill($true)
+            throw "Inno Setup install timed out"
+          }
+          if ($p.ExitCode -ne 0) {
+            if (Test-Path $log) { Get-Content $log -Tail 60 }
+            throw "Inno Setup install failed: $($p.ExitCode)"
+          }
+          $iscc = Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            if (Test-Path $log) { Get-Content $log -Tail 60 }
+            throw "ISCC.exe not found at $iscc"
+          }
+          Write-Host "Installed."
 
       - name: Build the installer
         shell: pwsh
