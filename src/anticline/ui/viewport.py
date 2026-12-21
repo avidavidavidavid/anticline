@@ -65,10 +65,16 @@ ANCHOR_COLOR: Final = "#CB8718"
 BAD_ANCHOR_COLOR: Final = "#FA8072"
 """Anchor areas too steep for the toolhead, or folding back (S13): salmon, a paler red
 (owner choice, 2026-12-05)."""
+ANCHOR_PREVIEW_COLOR: Final = "#F3DDB4"
+"""What a click with the anchor-face tool would toggle, under the pointer: a pale
+version of the anchor amber (owner request, 2026-12-20)."""
 
 
 def body_vertex_colors(
-    body: Body, selected: bool, bad: NDArray[np.bool_] | None = None
+    body: Body,
+    selected: bool,
+    bad: NDArray[np.bool_] | None = None,
+    preview: NDArray[np.bool_] | None = None,
 ) -> NDArray[np.float32]:
     """Per-vertex RGBA for a flat-shaded body: base (or selected) colour, anchors amber.
 
@@ -81,6 +87,9 @@ def body_vertex_colors(
         ``bad`` (per triangle) marks anchor areas that fail the slope check
         (S13); they are drawn in salmon instead of amber.
 
+        ``preview`` (per triangle) marks the region the anchor-face tool would
+        toggle on a click; it is drawn pale amber over everything else.
+
     Returns:
         float32 (3m, 4) colours in 0..1, in ``flat_shaded`` vertex order.
     """
@@ -90,6 +99,8 @@ def body_vertex_colors(
     per_triangle[body.anchor_mask()] = amber
     if bad is not None:
         per_triangle[bad] = np.array(gfx.Color(BAD_ANCHOR_COLOR).rgba, np.float32)
+    if preview is not None:
+        per_triangle[preview] = np.array(gfx.Color(ANCHOR_PREVIEW_COLOR).rgba, np.float32)
     colors: NDArray[np.float32] = np.repeat(per_triangle, 3, axis=0)
     return colors
 
@@ -882,6 +893,15 @@ class Viewport:
         """Called after a left click (not a drag) with the body id and triangle, or Nones."""
         self.on_hover: Callable[[str | None], None] | None = None
         """Called (throttled) with the body under the idle pointer, or None."""
+        self.on_hover_face: Callable[[str | None, int | None], None] | None = None
+        """Like ``on_hover``, with the triangle under the pointer too (anchor preview)."""
+        self._anchor_preview: tuple[str, NDArray[np.bool_]] | None = None
+        self._anchor_preview_token = 0
+        self._last_bodies: tuple[Sequence[Body], str | Sequence[str] | None, float | None] = (
+            (),
+            None,
+            None,
+        )
         self._press: tuple[float, float] | None = None
         self._last_hover = 0.0
         self._renderer.add_event_handler(
@@ -1050,6 +1070,8 @@ class Viewport:
             ``selected`` is one body id or several (multi-select).
         """
         chosen = set(_ids(selected))
+        self._last_bodies = (bodies, selected, slope_limit_deg)
+        preview = self._anchor_preview
         seen: set[str] = set()
         for body in bodies:
             obj = self._body_objects.get(body.id)
@@ -1073,7 +1095,14 @@ class Viewport:
             obj.local.matrix = body.transform.matrix
             self._body_matrices[body.id] = np.array(body.transform.matrix, dtype=np.float64)
             obj.visible = body.visible
-            # Recolour only when selection or anchors changed (S12).
+            previewed = (
+                preview[1]
+                if preview is not None
+                and preview[0] == body.id
+                and len(preview[1]) == len(body.mesh.faces)
+                else None
+            )
+            # Recolour only when selection, anchors or the anchor preview changed (S12).
             # Slopes change when the body turns, so anchors key on the placement too.
             key = (
                 body.id in chosen,
@@ -1082,10 +1111,13 @@ class Viewport:
                 body.anchor_triangles,
                 body.transform.matrix.tobytes() if body.has_anchors else b"",
                 slope_limit_deg,
+                self._anchor_preview_token if previewed is not None else 0,
             )
             if self._body_color_keys.get(body.id) != key:
                 bad = steep_anchor_mask(body, slope_limit_deg) if body.has_anchors else None
-                obj.geometry.colors.data[:] = body_vertex_colors(body, body.id in chosen, bad)
+                obj.geometry.colors.data[:] = body_vertex_colors(
+                    body, body.id in chosen, bad, previewed
+                )
                 obj.geometry.colors.update_full()
                 self._body_color_keys[body.id] = key
             seen.add(body.id)
@@ -1531,6 +1563,34 @@ class Viewport:
         self._camera.local.position = eye
         self._camera.show_pos(target, up=up)
 
+    def set_anchor_preview(self, body_id: str | None, region: NDArray[np.bool_] | None) -> None:
+        """Tint the triangles a click with the anchor-face tool would toggle, or clear.
+
+        Args:
+            body_id: The hovered body, or None to clear the preview.
+            region: bool (m,) per triangle of that body, or None to clear.
+
+        Context:
+            Owner request (2026-12-20): while the tool is armed, hovering shows the
+            whole region a click picks, grown and capped. Recolours only the bodies
+            whose preview changed (via ``set_bodies``' colour keys).
+        """
+        new = None if body_id is None or region is None else (body_id, region)
+        old = self._anchor_preview
+        if old is None and new is None:
+            return
+        if (
+            old is not None
+            and new is not None
+            and old[0] == new[0]
+            and np.array_equal(old[1], new[1])
+        ):
+            return
+        self._anchor_preview = new
+        self._anchor_preview_token += 1
+        bodies, selected, slope = self._last_bodies
+        self.set_bodies(bodies, selected, slope)
+
     # ------------------------------------------------------------------ picking
     def _pick_raw(self, x: float, y: float) -> tuple[str | None, int | None]:
         """Name of the object under a canvas point and its triangle index, if any."""
@@ -1628,7 +1688,10 @@ class Viewport:
             now = time.perf_counter()
             if now - self._last_hover >= HOVER_INTERVAL_S:
                 self._last_hover = now
-                self.on_hover(self.pick(x, y)[0])
+                body_id, face = self.pick(x, y)
+                self.on_hover(body_id)
+                if self.on_hover_face is not None:
+                    self.on_hover_face(body_id, face)
 
     def _draw(self) -> None:
         now = time.perf_counter()

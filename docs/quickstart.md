@@ -16,6 +16,7 @@ Anticline is a slicer for FDM 3D printers whose layers don't have to be flat: th
 
 ## Non-planar layers
 - Give the part a curved top: select it, arm the **anchor face** tool, and click the faces the layers should follow (they turn amber). A separate surface body can also be an anchor (set its role to Anchor).
+- On a mesh (STL), hovering with the anchor face tool shows in pale amber what a click will pick: the click follows the surface across gentle curves, up to your printer's slope limit. Change this under the gear in the top bar (Preferences > Selection).
 - **No surface in your model?** Select the part and use **Add surface** in the plate toolbar: a tilted plane, wave, dome, barrel, saddle or ripple, fitted over the part. Tune its shape in the selection card (it shows the steepest slope against your printer's limit), and **Export STEP** if you want it in CAD.
 - The **After anchor** and **Before anchor** settings choose how the layers blend away from the surface (back to flat, fade to the top, and so on).
 - Too steep a surface for your printer's nozzle is refused with a message naming the anchor: printers can only tilt layers a little (about 12° on the A1 mini) before the nozzle hits the part.

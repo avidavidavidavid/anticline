@@ -122,3 +122,17 @@ def test_bad_mask_on_an_anchor_role_body_colours_only_marked_triangles() -> None
     per_tri = body_vertex_colors(body, True, bad).reshape(12, 3, 4)
     np.testing.assert_allclose(per_tri[0], np.tile(_rgba(BAD_ANCHOR_COLOR), (3, 1)), atol=1e-6)
     np.testing.assert_allclose(per_tri[1:], np.tile(_rgba(ANCHOR_COLOR), (11, 3, 1)), atol=1e-6)
+
+
+def test_the_anchor_preview_is_drawn_pale_over_everything() -> None:
+    """The hover preview of the anchor-face tool tints its triangles (2026-12-20)."""
+    from anticline.ui.viewport import ANCHOR_PREVIEW_COLOR
+
+    body = dataclasses.replace(_box(), anchor_triangles=frozenset({0, 1}))
+    preview = np.zeros(12, dtype=np.bool_)
+    preview[[1, 2]] = True
+    colors = body_vertex_colors(body, False, None, preview).reshape(12, 3, 4)
+    assert np.allclose(colors[0], _rgba(ANCHOR_COLOR))
+    assert np.allclose(colors[1], _rgba(ANCHOR_PREVIEW_COLOR))
+    assert np.allclose(colors[2], _rgba(ANCHOR_PREVIEW_COLOR))
+    assert np.allclose(colors[3], _rgba(BODY_COLOR))
