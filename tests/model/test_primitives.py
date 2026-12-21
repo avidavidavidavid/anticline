@@ -18,11 +18,14 @@ from anticline.model.placement import set_position
 from anticline.model.primitives import (
     FIT_MARGIN_MM,
     FLAT_MM,
+    LIMIT_MARGIN_DEG,
     MAX_CELLS,
+    MESH_MARGIN_DEG,
     Shape,
     SurfaceSpec,
     default_spec,
     fit_to_part,
+    mesh_slope_deg,
     surface_body,
     surface_mesh,
     with_spec,
@@ -369,7 +372,10 @@ def test_height_at_accepts_single_point() -> None:
 def test_default_spec_respects_printer_limit(shape: Shape, w: float, d: float) -> None:
     spec = default_spec(shape, w, d, 11.5)
     assert spec.shape is shape
-    assert spec.max_slope_deg() <= 0.6 * 11.5 + 1e-6
+    # Just shy of the limit (owner, 2026-12-21): the curve and every mesh triangle.
+    assert spec.max_slope_deg() <= 11.5 - LIMIT_MARGIN_DEG + 1e-6
+    assert mesh_slope_deg(spec) <= 11.5 - MESH_MARGIN_DEG + 1e-6
+    assert spec.max_slope_deg() >= 11.5 - LIMIT_MARGIN_DEG - 1.0  # uses the printer's range
 
 
 @given(shape=st.sampled_from(list(Shape)), w=st.floats(5.0, 200.0), d=st.floats(5.0, 200.0))
@@ -390,12 +396,13 @@ def test_default_spec_is_not_flat(shape: Shape, w: float, d: float) -> None:
         assert spec.slope_deg > 0.0
 
 
-def test_default_spec_high_limit_uses_default_cap() -> None:
-    assert default_spec(Shape.PLANE, 50.0, 50.0, 40.0).slope_deg == pytest.approx(7.0)
+def test_default_spec_aims_just_under_the_limit() -> None:
+    assert default_spec(Shape.PLANE, 50.0, 50.0, 11.5).slope_deg == pytest.approx(11.0)
+    assert default_spec(Shape.PLANE, 50.0, 50.0, 20.0).slope_deg == pytest.approx(19.5)
 
 
-def test_default_spec_low_limit_uses_share() -> None:
-    assert default_spec(Shape.PLANE, 50.0, 50.0, 5.0).slope_deg == pytest.approx(3.0)
+def test_a_tiny_limit_keeps_half_of_it() -> None:
+    assert default_spec(Shape.PLANE, 50.0, 50.0, 0.8).slope_deg == pytest.approx(0.4)
 
 
 def test_default_spec_keeps_size() -> None:
@@ -428,7 +435,7 @@ def test_fit_to_part_custom_margin(margin: float) -> None:
 def test_fit_to_part_follows_placement(x: float, y: float, shape: Shape) -> None:
     spec, transform = fit_to_part(shape, _box("p", x, y), 11.5)
     assert transform.translation == pytest.approx((x, y, 15.0), abs=1e-6)
-    assert spec.max_slope_deg() <= 0.6 * 11.5 + 1e-6
+    assert spec.max_slope_deg() <= 11.5 - LIMIT_MARGIN_DEG + 1e-6
 
 
 # ----------------------------------------------------- surface_body and with_spec
