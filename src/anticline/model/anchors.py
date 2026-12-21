@@ -20,7 +20,11 @@ Context:
 from __future__ import annotations
 
 import dataclasses
+import math
+import weakref
+from collections import OrderedDict
 from dataclasses import dataclass
+from typing import Final
 
 import numpy as np
 from numpy.typing import NDArray
@@ -54,32 +58,268 @@ def set_modifier_walls(body: Body, wall_loops: int | None) -> Body:
     return dataclasses.replace(body, wall_loops=wall_loops)
 
 
-def toggle_anchor_face(body: Body, triangle: int) -> Body:
+NEIGHBOUR_DEG: Final = 3.0
+"""Region growing: most a triangle's normal may turn from the neighbour it joins
+through, degrees. Small enough to stop at any real edge, large enough for the
+facets of a dense STL of a flat or gently curved surface (owner, 2026-12-20)."""
+
+FALLBACK_SPREAD_DEG: Final = 30.0
+"""Total-spread cap when the printer's slope limit isn't measured, degrees."""
+
+ADJACENCY_CACHE_SIZE: Final = 8
+"""How many meshes keep their triangle adjacency (a few MB each for dense meshes)."""
+
+
+@dataclass(frozen=True, slots=True)
+class TriangleAdjacency:
+    """Which triangles share an edge, in CSR form.
+
+    Attributes:
+        indptr: int64 (m + 1,); the neighbours of triangle t are
+            ``indices[indptr[t]:indptr[t + 1]]``.
+        indices: int64 (k,), neighbour triangle indices.
+    """
+
+    indptr: NDArray[np.int64]
+    indices: NDArray[np.int64]
+
+
+# id(faces array) -> (weak reference to that array, its adjacency). The faces array,
+# not the mesh, is the key: TriMesh has slots and no weakref, but numpy arrays do,
+# and a frozen mesh never swaps its faces. The weak reference makes a reused id safe.
+_ADJACENCY_CACHE: OrderedDict[int, tuple[weakref.ref[NDArray[np.int32]], TriangleAdjacency]] = (
+    OrderedDict()
+)
+
+
+def triangle_adjacency(faces: NDArray[np.int32]) -> TriangleAdjacency:
+    """Edge adjacency of a triangle mesh (two triangles are neighbours if they share an edge).
+
+    Args:
+        faces: int32 (m, 3) vertex indices per triangle.
+
+    Returns:
+        The adjacency; symmetric, without self-loops. Cached per faces array
+        (``ADJACENCY_CACHE_SIZE`` most recent), so repeated clicks and hovers on
+        the same mesh don't rebuild it.
+
+    Algorithm:
+        Every triangle contributes its three edges as sorted vertex pairs, encoded
+        as one int64 key. Sorting the keys puts the triangles sharing an edge next
+        to each other; consecutive equal keys become neighbour pairs. A
+        non-manifold edge (three or more triangles) links them in a chain, which
+        keeps them connected. The pairs, both ways round, are sorted by source
+        into CSR arrays.
+
+    Invariants:
+        t in neighbours(u) iff u in neighbours(t); t never neighbours itself.
+
+    Complexity:
+        O(m log m) time, O(m) memory; vectorized.
+    """
+    key = id(faces)
+    cached = _ADJACENCY_CACHE.get(key)
+    if cached is not None and cached[0]() is faces:
+        _ADJACENCY_CACHE.move_to_end(key)
+        return cached[1]
+    adjacency = _build_adjacency(faces)
+    _ADJACENCY_CACHE[key] = (weakref.ref(faces), adjacency)
+    _ADJACENCY_CACHE.move_to_end(key)
+    while len(_ADJACENCY_CACHE) > ADJACENCY_CACHE_SIZE:
+        _ADJACENCY_CACHE.popitem(last=False)
+    return adjacency
+
+
+def _build_adjacency(faces: NDArray[np.int32]) -> TriangleAdjacency:
+    """``triangle_adjacency`` without the cache."""
+    m = len(faces)
+    f = faces.astype(np.int64, copy=False)
+    edges = np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]])
+    edges.sort(axis=1)
+    owner = np.tile(np.arange(m, dtype=np.int64), 3)
+    count = int(f.max()) + 1 if m else 1
+    keys = edges[:, 0] * count + edges[:, 1]
+    order = np.argsort(keys, kind="stable")
+    keys, owner = keys[order], owner[order]
+    same = keys[1:] == keys[:-1]
+    a, b = owner[:-1][same], owner[1:][same]
+    keep = a != b  # a degenerate triangle can list one edge twice
+    a, b = a[keep], b[keep]
+    src = np.concatenate([a, b])
+    dst = np.concatenate([b, a])
+    by_src = np.argsort(src, kind="stable")
+    indptr = np.zeros(m + 1, dtype=np.int64)
+    np.cumsum(np.bincount(src, minlength=m), out=indptr[1:])
+    return TriangleAdjacency(indptr=indptr, indices=dst[by_src])
+
+
+def world_unit_normals(body: Body) -> NDArray[np.float64]:
+    """Unit normal of every triangle as placed, float64 (m, 3); zero for degenerate ones.
+
+    Context:
+        Normals use the inverse-transpose of the placement's linear part, so they
+        stay correct under non-uniform scale.
+
+    Complexity:
+        O(m), vectorized.
+    """
+    v = body.mesh.vertices
+    tri = v[body.mesh.faces]
+    local = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    linear = body.transform.matrix[:3, :3]
+    # Row-vector form of inv(linear).T @ n. Under a mirror every normal flips
+    # alike; region growing compares normals only with each other, so that's fine.
+    world = local @ np.linalg.inv(linear)
+    length = np.linalg.norm(world, axis=1)
+    unit: NDArray[np.float64] = np.divide(
+        world, length[:, None], out=np.zeros_like(world), where=length[:, None] > 1e-300
+    )
+    return unit
+
+
+def grow_region(
+    body: Body,
+    triangle: int,
+    *,
+    neighbour_deg: float = NEIGHBOUR_DEG,
+    spread_deg: float,
+) -> NDArray[np.bool_]:
+    """Triangles reached from ``triangle`` across gently turning shared edges.
+
+    Context:
+        Owner request (2026-12-20): on a dense STL, the triangles of a surface that
+        is flat in practice are not exactly coplanar, so the exact-plane pick
+        (``face_region``) catches strange triangles or half a face. Growing the
+        region across shared edges follows the surface instead, also round gentle
+        curves, and the total-spread cap stops it leaking down a side wall through
+        a rounded edge. Used for meshes without B-rep face ids only.
+
+    Args:
+        body: The body (its placement orients the normals).
+        triangle: Index of the clicked triangle, the seed.
+        neighbour_deg: Most a joining triangle's normal may differ from the
+            neighbour it joins through, degrees.
+        spread_deg: Most any triangle's normal may differ from the seed's, degrees.
+
+    Returns:
+        bool (m,): the region; always contains ``triangle``.
+
+    Raises:
+        IndexError: If ``triangle`` is out of range.
+
+    Algorithm:
+        Breadth-first flood over the edge adjacency (``triangle_adjacency``). A
+        triangle u joins through a region neighbour t if angle(n_u, n_t) <=
+        ``neighbour_deg`` and angle(n_u, n_seed) <= ``spread_deg``. Each step
+        handles the whole frontier at once with numpy gathers.
+
+    Invariants:
+        The result is the connected component of the seed in the graph whose
+        edges pass both tests, so it doesn't depend on visiting order, and
+        lowering either angle never grows it. Degenerate (zero-area) triangles
+        have no normal and never join.
+
+    Complexity:
+        O(m log m) for the first call on a mesh (adjacency), then O(region + its
+        boundary) per call, with one numpy round per BFS ring.
+    """
+    faces = body.mesh.faces
+    m = len(faces)
+    if not 0 <= triangle < m:
+        raise IndexError(f"triangle {triangle} is out of range (0..{m - 1})")
+    adjacency = triangle_adjacency(faces)
+    normals = world_unit_normals(body)
+    cos_step = math.cos(math.radians(neighbour_deg))
+    # Per triangle: may it be in the region at all (within the spread of the seed)?
+    allowed = normals @ normals[triangle] >= math.cos(math.radians(spread_deg))
+    region = np.zeros(m, dtype=np.bool_)
+    region[triangle] = True
+    frontier = np.array([triangle], dtype=np.int64)
+    indptr, indices = adjacency.indptr, adjacency.indices
+    while frontier.size:
+        starts, stops = indptr[frontier], indptr[frontier + 1]
+        counts = stops - starts
+        total = int(counts.sum())
+        if total == 0:
+            break
+        # Gather every neighbour of every frontier triangle in one go.
+        offsets = np.repeat(starts - np.cumsum(counts) + counts, counts)
+        nbr = indices[offsets + np.arange(total)]
+        src = np.repeat(frontier, counts)
+        fresh = ~region[nbr] & allowed[nbr]
+        nbr, src = nbr[fresh], src[fresh]
+        smooth = np.einsum("ij,ij->i", normals[nbr], normals[src]) >= cos_step
+        frontier = np.unique(nbr[smooth])
+        region[frontier] = True
+    return region
+
+
+def anchor_region(
+    body: Body, triangle: int, *, spread_deg: float | None = None
+) -> NDArray[np.bool_]:
+    """The triangles a click on ``triangle`` toggles with the anchor-face tool.
+
+    Args:
+        body: The body under the pointer.
+        triangle: Index of the clicked (or hovered) triangle.
+        spread_deg: Total-spread cap for region growing, degrees; None turns
+            growing off (the user preference) and picks the exact flat region.
+
+    Returns:
+        bool (m,): the whole B-rep face when the mesh has face ids (STEP); else the
+        grown region (``grow_region``) or, with ``spread_deg`` None, the flat
+        region around the triangle (``face_region``, as Lay flat picks it).
+
+    Raises:
+        IndexError: If ``triangle`` is out of range.
+    """
+    if not 0 <= triangle < len(body.mesh.faces):
+        raise IndexError(f"triangle {triangle} is out of range")
+    if spread_deg is None or int(body.face_ids[triangle]) != NO_FACE:
+        return face_region(body, triangle)
+    return grow_region(body, triangle, spread_deg=spread_deg)
+
+
+def toggle_anchor_region(body: Body, region: NDArray[np.bool_]) -> Body:
+    """Add ``region``'s triangles to the anchors, or remove them if all already are.
+
+    Args:
+        body: The body.
+        region: bool (m,), triangles to toggle (from ``anchor_region``). On a mesh
+            with B-rep face ids, the faces it touches are toggled as whole faces.
+
+    Returns:
+        The updated body.
+    """
+    ids = np.unique(body.face_ids[region])
+    if ids.size and int(ids[0]) != NO_FACE:
+        faces = set(body.anchor_faces)
+        faces.symmetric_difference_update(int(i) for i in ids if int(i) != NO_FACE)
+        return dataclasses.replace(body, anchor_faces=frozenset(faces))
+    picked = {int(i) for i in np.flatnonzero(region)}
+    current = set(body.anchor_triangles)
+    updated = current - picked if picked <= current else current | picked
+    return dataclasses.replace(body, anchor_triangles=frozenset(updated))
+
+
+def toggle_anchor_face(body: Body, triangle: int, *, spread_deg: float | None = None) -> Body:
     """Mark the face under ``triangle`` as an anchor, or unmark it if it already is.
 
     Args:
         body: The body that was clicked.
         triangle: Index of the clicked triangle (from viewport picking).
+        spread_deg: For meshes without B-rep face ids: grow the region up to this
+            total spread (``grow_region``); None picks the exact flat region.
 
     Returns:
         The body with the face added to or removed from its anchors: the whole
-        B-rep face when the mesh has face ids (STEP), otherwise the flat region
-        around the triangle (STL, as Lay flat picks it).
+        B-rep face when the mesh has face ids (STEP), otherwise the grown or
+        flat region around the triangle (STL).
 
     Raises:
         IndexError: If ``triangle`` is out of range.
     """
-    face_id = int(body.face_ids[triangle]) if 0 <= triangle < len(body.face_ids) else NO_FACE
-    if not 0 <= triangle < len(body.mesh.faces):
-        raise IndexError(f"triangle {triangle} is out of range")
-    if face_id != NO_FACE:
-        faces = set(body.anchor_faces)
-        faces.symmetric_difference_update({face_id})
-        return dataclasses.replace(body, anchor_faces=frozenset(faces))
-    region = {int(i) for i in np.flatnonzero(face_region(body, triangle))}
-    current = set(body.anchor_triangles)
-    updated = current - region if region <= current else current | region
-    return dataclasses.replace(body, anchor_triangles=frozenset(updated))
+    return toggle_anchor_region(body, anchor_region(body, triangle, spread_deg=spread_deg))
 
 
 @dataclass(frozen=True, slots=True)
