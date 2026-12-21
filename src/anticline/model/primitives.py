@@ -47,9 +47,12 @@ MAX_CELLS: Final = 400
 FIT_MARGIN_MM: Final = 5.0
 """How far an auto-fitted surface reaches past the part's footprint on each side, mm."""
 DEFAULT_SLOPE_DEG: Final = 7.0
-"""Steepest slope of a new surface, unless the printer's limit is lower."""
-DEFAULT_LIMIT_SHARE: Final = 0.6
-"""A new surface's steepest slope is at most this share of the printer's limit."""
+"""Steepest slope of a new surface when the printer's limit is unknown."""
+LIMIT_MARGIN_DEG: Final = 0.5
+"""A new surface stops this far short of the printer's slope limit (owner, 2026-12-21:
+use the printer's full range, just shy of its limit)."""
+MESH_MARGIN_DEG: Final = 0.1
+"""No mesh triangle of a new surface may come closer than this to the limit."""
 SLOPE_SAMPLES: Final = 201
 """Grid samples along each side when finding a surface's steepest slope."""
 FLAT_MM: Final = 1e-3
@@ -337,24 +340,52 @@ def with_spec(body: Body, spec: SurfaceSpec) -> Body:
 def default_spec(
     shape: Shape, width_mm: float, depth_mm: float, slope_limit_deg: float | None = None
 ) -> SurfaceSpec:
-    """A new surface of ``shape`` whose steepest slope stays comfortably printable.
+    """A new surface of ``shape`` whose steepest slope is just shy of the printer's limit.
 
     Args:
         shape: Which surface.
         width_mm: Its extent along x, mm.
         depth_mm: Its extent along y, mm.
         slope_limit_deg: The printer's layer-slope limit, or None if unknown. The
-            steepest slope is ``DEFAULT_SLOPE_DEG``, or ``DEFAULT_LIMIT_SHARE`` of the
-            limit if that is lower.
+            steepest slope is the limit less ``LIMIT_MARGIN_DEG``, or
+            ``DEFAULT_SLOPE_DEG`` without a limit.
 
     Algorithm:
         Each shape's main parameter is set from the target slope with its formula
         (for example a wave's amplitude is tan(target) · wavelength / 2π), then
-        scaled down if ``max_slope_deg`` still comes out steeper.
+        scaled down if ``max_slope_deg`` still comes out steeper. With a limit, the
+        mesh is checked too: flat triangles over a curve can be a little steeper
+        than the curve, so the surface shrinks until every triangle stays
+        ``MESH_MARGIN_DEG`` under the limit (the slicer checks the triangles).
     """
-    target = DEFAULT_SLOPE_DEG
-    if slope_limit_deg is not None:
-        target = min(target, DEFAULT_LIMIT_SHARE * slope_limit_deg)
+    if slope_limit_deg is None:
+        return _initial_spec(shape, width_mm, depth_mm, DEFAULT_SLOPE_DEG)
+    target = max(slope_limit_deg - LIMIT_MARGIN_DEG, 0.5 * slope_limit_deg)
+    spec = _initial_spec(shape, width_mm, depth_mm, target)
+    for _ in range(60):
+        if mesh_slope_deg(spec) <= slope_limit_deg - MESH_MARGIN_DEG:
+            break
+        spec = replace(
+            spec,
+            slope_deg=spec.slope_deg * 0.98,
+            height_mm=spec.height_mm * 0.98,
+            amplitude_mm=spec.amplitude_mm * 0.98,
+        )
+    return spec
+
+
+def mesh_slope_deg(spec: SurfaceSpec) -> float:
+    """The steepest triangle of ``surface_mesh(spec)``, degrees from horizontal."""
+    mesh = surface_mesh(spec)
+    tri = mesh.vertices[mesh.faces]
+    normal = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    length = np.linalg.norm(normal, axis=1)
+    up = normal[:, 2] / np.where(length > 0.0, length, 1.0)
+    return math.degrees(math.acos(float(np.clip(up.min(), -1.0, 1.0))))
+
+
+def _initial_spec(shape: Shape, width_mm: float, depth_mm: float, target: float) -> SurfaceSpec:
+    """``shape`` with its main parameter set so its steepest slope is ``target`` degrees."""
     k = math.tan(math.radians(target))
     a, b = width_mm / 2.0, depth_mm / 2.0
     base = SurfaceSpec(shape, width_mm, depth_mm)
@@ -371,8 +402,10 @@ def default_spec(
     if shape is Shape.SADDLE:
         su, sv = _spans(base)
         return _scaled(replace(base, height_mm=k / (2.0 * math.hypot(1.0 / su, 1.0 / sv))), target)
-    span = _spans(base)[1]  # Shape.BARREL: a shallow arc rises about slope · span / 2
-    return _scaled(replace(base, height_mm=min(k * span / 2.0, 0.5 * span)), target)
+    # Shape.BARREL: a circular arc whose edge slope is k rises s·(sqrt(1 + k²) - 1)/k.
+    span = _spans(base)[1]
+    height = span * (math.sqrt(1.0 + k * k) - 1.0) / k if k > 0.0 else 0.0
+    return _scaled(replace(base, height_mm=min(height, 0.5 * span)), target)
 
 
 def _scaled(spec: SurfaceSpec, target_deg: float) -> SurfaceSpec:

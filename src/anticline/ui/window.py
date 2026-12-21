@@ -514,6 +514,8 @@ class MainWindow(QtWidgets.QMainWindow):
             shape_action.triggered.connect(lambda _checked=False, s=shape: self.add_surface(s))
         surface_button.setMenu(surface_menu)
         surface_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
+        # No menu arrow under the icon (owner, 2026-12-21): the tooltip says it's a menu.
+        surface_button.setStyleSheet("QToolButton::menu-indicator { image: none; width: 0px; }")
         tb.add_button("drop", svg_icon("drop", muted), "Drop to plate: rest the part on the plate")
         tb.add_button("delete", svg_icon("delete", muted), "Delete the selected part (Delete)")
         tb.buttons["import"].clicked.connect(self.import_models)
