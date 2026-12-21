@@ -12,4 +12,4 @@ Conventions (ADR-0004, ADR-0005):
     sequence of moves, and a layer index is only a label.
 """
 
-__version__ = "0.1.0b1"
+__version__ = "0.1.0b2"
