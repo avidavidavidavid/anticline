@@ -1,0 +1,91 @@
+"""The Preferences dialog behind the top bar's gear: how the app behaves, per user.
+
+Context:
+    Printer, filament and process settings live in the side panel and presets.
+    This dialog holds preferences that aren't slicing settings: so far the anchor
+    selection group (owner, 2026-12-20): whether anchor-face picks on meshes grow
+    across gently turning edges, and how far they may turn. Values are stored in
+    the user's preferences file (``settings.prefs``), never in presets or projects.
+"""
+
+from __future__ import annotations
+
+from typing import Final
+
+from PySide6 import QtWidgets
+
+from anticline.settings.prefs import AnchorSelectionPrefs
+
+SPREAD_MAX_DEG: Final = 90.0
+
+
+class PreferencesDialog(QtWidgets.QDialog):
+    """Edit the user preferences: a "Selection" group with the anchor-pick options.
+
+    Args:
+        parent: The main window.
+        selection: The current anchor selection preferences.
+        printer_limit_deg: The selected printer's layer-slope limit, degrees, or
+            None if not measured; shown as the default spread limit.
+
+    Context:
+        The spread limit spinbox's lowest value (0) reads "Printer limit" and
+        means None: grow up to the printer's slope limit. A user value only ever
+        lowers the spread (``model.anchors.selection_spread_deg``).
+    """
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None,
+        selection: AnchorSelectionPrefs,
+        printer_limit_deg: float | None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Preferences")
+        layout = QtWidgets.QVBoxLayout(self)
+        group = QtWidgets.QGroupBox("Selection", self)
+        form = QtWidgets.QHBoxLayout(group)
+        self.expand_check = QtWidgets.QCheckBox("Expand anchor selections on meshes", group)
+        self.expand_check.setToolTip(
+            "On a mesh (STL, OBJ, 3MF), a click with the Anchor face tool also picks the "
+            "connected triangles that turn gently from it, so a dense, nearly flat or "
+            "gently curved surface is picked whole. Off: only the exactly flat region. "
+            "CAD faces (STEP) are always picked whole."
+        )
+        self.expand_check.setChecked(selection.expand)
+        form.addWidget(self.expand_check, 1)
+        self.spread_spin = QtWidgets.QDoubleSpinBox(group)
+        self.spread_spin.setRange(0.0, SPREAD_MAX_DEG)
+        self.spread_spin.setDecimals(1)
+        self.spread_spin.setSingleStep(1.0)
+        self.spread_spin.setSuffix("°")
+        limit = "not measured" if printer_limit_deg is None else f"{printer_limit_deg:g}°"
+        self.spread_spin.setSpecialValueText(f"Printer limit ({limit})")
+        self.spread_spin.setToolTip(
+            "Spread limit: the most a grown selection may turn away from the clicked "
+            "triangle. The lowest value uses the printer's layer-slope limit; a lower "
+            "number keeps selections flatter. It never grows past the printer's limit."
+        )
+        self.spread_spin.setAccessibleName("Spread limit")
+        self.spread_spin.setValue(selection.spread_limit_deg or 0.0)
+        self.spread_spin.setEnabled(selection.expand)
+        self.expand_check.toggled.connect(self.spread_spin.setEnabled)
+        form.addWidget(QtWidgets.QLabel("Spread limit", group))
+        form.addWidget(self.spread_spin)
+        layout.addWidget(group)
+        buttons = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.StandardButton.Ok
+            | QtWidgets.QDialogButtonBox.StandardButton.Cancel,
+            self,
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def selection(self) -> AnchorSelectionPrefs:
+        """The anchor selection preferences as edited (0 spread means the printer's limit)."""
+        value = float(self.spread_spin.value())
+        return AnchorSelectionPrefs(
+            expand=self.expand_check.isChecked(),
+            spread_limit_deg=value if value > 0.0 else None,
+        )

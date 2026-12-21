@@ -69,9 +69,9 @@ FILE_ACTIONS: Final = (
     (
         "settings",
         "Settings",
-        "Settings: units, mouse mapping, file locations, machine configs and performance. "
-        "Arrives later in S4.",
-        False,
+        "Preferences: how Anticline behaves for you, such as how the Anchor face tool picks "
+        "surfaces on meshes. Printer, filament and process settings are in the side panel.",
+        True,
     ),
     ("undo", "Undo", "Undo the last change to the plate (Ctrl+Z).", True),
     ("redo", "Redo", "Redo the change you just undid (Ctrl+Y).", True),

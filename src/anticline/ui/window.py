@@ -42,7 +42,9 @@ from anticline.machine.config import MachineConfig
 from anticline.machine.configfile import entry_for, machine_for
 from anticline.model.anchors import (
     anchor_card_lines,
+    anchor_region,
     anchor_stats,
+    selection_spread_deg,
     set_anchor_before_mode,
     set_anchor_mode,
     set_modifier_infill,
@@ -92,7 +94,15 @@ from anticline.post.bambu import (
 from anticline.settings.catalog import BUILTIN_CATALOG, MACHINE_GCODE_KEYS
 from anticline.settings.files import SettingsFileError
 from anticline.settings.library import PRESET_KINDS, load_preset_library, save_user_preset
-from anticline.settings.prefs import PrefsFileError, pinned_keys, save_prefs, with_pins
+from anticline.settings.prefs import (
+    AnchorSelectionPrefs,
+    PrefsFileError,
+    anchor_selection_prefs,
+    pinned_keys,
+    save_prefs,
+    with_anchor_selection,
+    with_pins,
+)
 from anticline.settings.presets import LayerKind
 from anticline.settings.schema import Scope, SettingError
 from anticline.settings.session import SettingsSession
@@ -125,6 +135,7 @@ from anticline.ui.placement_view import (
     placement_values,
     scale_factors,
 )
+from anticline.ui.preferences_ui import PreferencesDialog
 from anticline.ui.presets_ui import PresetRow, SettingsDialog, confirm, inform, warn
 from anticline.ui.settings_view import SettingsView
 from anticline.ui.startup import DEV_MODELS_DIR, Startup
@@ -458,6 +469,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.viewport.on_pick = self._picked
         self.viewport.on_pick_extend = self._picked_extend
         self.viewport.on_hover = self._hovered
+        self.viewport.on_hover_face = self._hovered_face
         prepare_layout.addWidget(self.viewport.widget)
         self.pages.addWidget(prepare)
         # Preview shares the Prepare page: one canvas, switched to toolpath lines
@@ -569,6 +581,7 @@ class MainWindow(QtWidgets.QMainWindow):
         buttons["new"].clicked.connect(self.new_project)
         buttons["open"].clicked.connect(self.open_project)
         buttons["save"].clicked.connect(self.save_project)
+        buttons["settings"].clicked.connect(self.open_preferences)
         self.top_bar.mark.clicked.connect(self._show_app_menu)
         self.top_bar.slice_button.clicked.connect(self.slice_now)
         QtGui.QShortcut(QtGui.QKeySequence("Ctrl+R"), self).activated.connect(self.slice_now)
@@ -685,6 +698,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.placement_view.drop_requested.connect(self._drop_selected)
         self._lay_flat_armed = False
         self._anchor_armed = False
+        # The anchor-face hover preview: the key it was computed for, and the region.
+        self._anchor_preview: tuple[tuple[object, ...], NDArray[np.bool_]] | None = None
         self._coverage_cache: dict[tuple[object, ...], list[AnchorSpan]] = {}
         self.placement_view.role_chosen.connect(self._role_chosen)
         self.placement_view.anchor_mode_chosen.connect(self._anchor_mode_chosen)
@@ -1460,7 +1475,12 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.arm_anchor_face(False)
                 return
             self.selected_id = body_id
-            self.commit(self.project.edit_body(body_id, lambda b: toggle_anchor_face(b, triangle)))
+            spread = self._anchor_spread_deg()
+            self.commit(
+                self.project.edit_body(
+                    body_id, lambda b: toggle_anchor_face(b, triangle, spread_deg=spread)
+                )
+            )
             self.viewport.set_info(["Anchor face: click faces to mark or unmark them", "Esc ends"])
             return
         if self._lay_flat_armed:
@@ -1577,7 +1597,76 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._anchor_armed:
             self.viewport.set_info(["Anchor face: click faces to mark or unmark them", "Esc ends"])
         else:
+            self._clear_anchor_preview()
             self._show_card(self.selected_id)
+
+    def _anchor_spread_deg(self) -> float | None:
+        """How far anchor picks on meshes grow (degrees), or None for the flat region.
+
+        From the user's preferences (Preferences > Selection) and the selected
+        printer's layer-slope limit; see ``selection_spread_deg``.
+        """
+        selection = anchor_selection_prefs(self._prefs)
+        return selection_spread_deg(
+            selection.expand, selection.spread_limit_deg, self._slope_limit_deg()
+        )
+
+    def _hovered_face(self, body_id: str | None, triangle: int | None) -> None:
+        """Hover with the anchor-face tool armed: preview the region a click toggles.
+
+        Context:
+            Owner request (2026-12-20): the preview shows the whole pick, including
+            the growth across gentle edges and the spread cap, so the user sees what
+            a click will mark before clicking. The viewport throttles hover events
+            (``HOVER_INTERVAL_S``); the region is recomputed only when the hovered
+            triangle, the body's mesh or placement, or the spread changes.
+        """
+        if not self._anchor_armed or body_id is None or triangle is None:
+            self._clear_anchor_preview()
+            return
+        try:
+            body = self.project.plate.body(body_id)
+        except KeyError:
+            self._clear_anchor_preview()
+            return
+        if not 0 <= triangle < len(body.mesh.faces):
+            self._clear_anchor_preview()
+            return
+        spread = self._anchor_spread_deg()
+        key: tuple[object, ...] = (
+            body_id,
+            triangle,
+            id(body.mesh),
+            body.transform.matrix.tobytes(),
+            spread,
+        )
+        if self._anchor_preview is not None and self._anchor_preview[0] == key:
+            return
+        region = anchor_region(body, triangle, spread_deg=spread)
+        self._anchor_preview = (key, region)
+        self.viewport.set_anchor_preview(body_id, region)
+
+    def _clear_anchor_preview(self) -> None:
+        """Remove the anchor-face hover preview, if one is shown."""
+        if self._anchor_preview is None:
+            return
+        self._anchor_preview = None
+        self.viewport.set_anchor_preview(None, None)
+
+    # ------------------------------------------------------------------ preferences
+    def open_preferences(self) -> None:
+        """The gear in the top bar: edit the user preferences (Selection group)."""
+        dialog = PreferencesDialog(
+            self, anchor_selection_prefs(self._prefs), self._slope_limit_deg()
+        )
+        if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
+            self.set_anchor_selection(dialog.selection())
+
+    def set_anchor_selection(self, selection: AnchorSelectionPrefs) -> None:
+        """Store the anchor selection preferences (saved to the preferences file)."""
+        prefs = with_anchor_selection(self._prefs, selection)
+        self._save_prefs(extensions=dict(prefs.extensions))
+        self._clear_anchor_preview()  # the next hover shows the new reach
 
     def _role_chosen(self, role: str) -> None:
         """The Role dropdown changed: record it for the selected body (undoable)."""

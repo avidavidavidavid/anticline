@@ -134,3 +134,56 @@ def save_prefs(prefs: UserPrefs, user_dir: Path) -> Path:
 def selected_presets(prefs: UserPrefs) -> Mapping[str, str]:
     """The remembered preset name per kind (read-only view)."""
     return dict(prefs.presets)
+
+
+ANCHOR_EXPAND_KEY: Final = "anchor_expand_selection"
+"""``extensions`` key: grow anchor-face picks on meshes (bool, default True)."""
+ANCHOR_SPREAD_KEY: Final = "anchor_spread_limit_deg"
+"""``extensions`` key: the user's spread limit for grown picks, degrees, or null."""
+
+
+class AnchorSelectionPrefs(msgspec.Struct, frozen=True, kw_only=True):
+    """How the anchor-face tool picks on meshes without CAD faces (owner, 2026-12-20).
+
+    Context:
+        A selection preference, not a slicing setting, so it lives in the user's
+        preferences (``UserPrefs.extensions``; no schema change), not in presets
+        or projects.
+
+    Attributes:
+        expand: Grow a pick across gently turning edges (else the exact flat region).
+        spread_limit_deg: Most a grown pick may turn from the clicked triangle,
+            degrees; None uses the printer's layer-slope limit.
+    """
+
+    expand: bool = True
+    spread_limit_deg: float | None = None
+
+
+def anchor_selection_prefs(prefs: UserPrefs) -> AnchorSelectionPrefs:
+    """Read the anchor selection preferences, ignoring values of the wrong type.
+
+    The file is user-editable, so anything other than a bool for the toggle or a
+    number in (0, 90] for the limit falls back to the default.
+    """
+    expand = prefs.extensions.get(ANCHOR_EXPAND_KEY, True)
+    spread = prefs.extensions.get(ANCHOR_SPREAD_KEY)
+    limit: float | None = None
+    if isinstance(spread, int | float) and not isinstance(spread, bool):
+        value = float(spread)
+        if 0.0 < value <= 90.0:  # also rejects NaN
+            limit = value
+    return AnchorSelectionPrefs(
+        expand=expand if isinstance(expand, bool) else True, spread_limit_deg=limit
+    )
+
+
+def with_anchor_selection(prefs: UserPrefs, selection: AnchorSelectionPrefs) -> UserPrefs:
+    """Return ``prefs`` with ``selection`` stored in its extensions (others kept)."""
+    limit = selection.spread_limit_deg
+    extensions = {
+        **prefs.extensions,
+        ANCHOR_EXPAND_KEY: selection.expand,
+        ANCHOR_SPREAD_KEY: limit if limit is not None and 0.0 < limit <= 90.0 else None,
+    }
+    return msgspec.structs.replace(prefs, extensions=extensions)

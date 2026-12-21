@@ -99,7 +99,8 @@ class TestTopBar:
         assert bar.slice_button.isEnabled()  # live since S7
         assert "Ctrl+R" in bar.slice_button.toolTip()
         ready = {icon for icon, _label, _tip, is_ready in FILE_ACTIONS if is_ready}
-        assert ready == {"new", "open", "save", "import_model", "undo", "redo"}  # S5 step 5
+        # S5 step 5; the gear opens Preferences since 2026-12-20 (anchor selection)
+        assert ready == {"new", "open", "save", "import_model", "settings", "undo", "redo"}
         for icon, button in bar.file_buttons.items():
             assert ("Arrives" in button.toolTip()) is (icon not in ready)
         # Export is live since S9; sending to a printer comes later.

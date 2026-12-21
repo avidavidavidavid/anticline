@@ -16,6 +16,7 @@ from anticline.model import anchors
 from anticline.model.anchors import (
     anchor_region,
     grow_region,
+    selection_spread_deg,
     toggle_anchor_face,
     toggle_anchor_region,
     triangle_adjacency,
@@ -288,3 +289,22 @@ def test_toggle_region_adds_when_only_part_is_anchored() -> None:
     region = np.array([True, True, False, False, False, False, False, False])
     partly = toggle_anchor_region(body, np.array([True] + [False] * 7))
     assert toggle_anchor_region(partly, region).anchor_triangles == frozenset({0, 1})
+
+
+# ------------------------------------------------------------------ selection_spread_deg
+def test_spread_is_none_when_expansion_is_off() -> None:
+    assert selection_spread_deg(False, 5.0, 12.0) is None
+
+
+def test_spread_defaults_to_the_printer_limit() -> None:
+    assert selection_spread_deg(True, None, 11.5) == 11.5
+    assert selection_spread_deg(True, 0.0, 11.5) == 11.5
+
+
+def test_spread_falls_back_when_the_printer_limit_is_unknown() -> None:
+    assert selection_spread_deg(True, None, None) == anchors.FALLBACK_SPREAD_DEG
+
+
+def test_the_user_limit_only_lowers_the_spread() -> None:
+    assert selection_spread_deg(True, 5.0, 11.5) == 5.0
+    assert selection_spread_deg(True, 40.0, 11.5) == 11.5

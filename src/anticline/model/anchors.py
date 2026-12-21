@@ -8,8 +8,9 @@ Context:
       body switched to it with the Role dropdown; or
     - **faces of a part** marked with the "Anchor face" tool, such as the roof
       face of the roof test piece. These stay attached to the part
-      (``Body.anchor_faces`` for CAD faces, ``Body.anchor_triangles`` for the flat
-      region picked on an STL), so they move, rotate and scale with it.
+      (``Body.anchor_faces`` for CAD faces, ``Body.anchor_triangles`` for the
+      region picked on an STL: grown across gentle edges, ``grow_region``), so they
+      move, rotate and scale with it.
 
     This module edits those markings and measures anchors for the info card: the
     area and the steepest slope, compared with the toolhead's slope limit (S6) as
@@ -65,6 +66,33 @@ facets of a dense STL of a flat or gently curved surface (owner, 2026-12-20)."""
 
 FALLBACK_SPREAD_DEG: Final = 30.0
 """Total-spread cap when the printer's slope limit isn't measured, degrees."""
+
+
+def selection_spread_deg(
+    expand: bool, user_limit_deg: float | None, printer_limit_deg: float | None
+) -> float | None:
+    """The total-spread cap a pick grows to, or None for the exact flat region.
+
+    Args:
+        expand: The "Expand anchor selections on meshes" preference.
+        user_limit_deg: The user's spread limit, degrees; None (or <= 0) for the
+            printer's limit.
+        printer_limit_deg: The printer's layer-slope limit (S6), degrees, or None
+            if not measured (then ``FALLBACK_SPREAD_DEG``).
+
+    Returns:
+        None when ``expand`` is off; otherwise the printer's limit, lowered to the
+        user's limit if that is smaller. The user's value only ever *reduces* the
+        spread (owner, 2026-12-20): a pick never grows past what the printer can
+        follow.
+    """
+    if not expand:
+        return None
+    printer = FALLBACK_SPREAD_DEG if printer_limit_deg is None else printer_limit_deg
+    if user_limit_deg is None or not user_limit_deg > 0.0:
+        return printer
+    return min(user_limit_deg, printer)
+
 
 ADJACENCY_CACHE_SIZE: Final = 8
 """How many meshes keep their triangle adjacency (a few MB each for dense meshes)."""
