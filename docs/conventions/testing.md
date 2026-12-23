@@ -38,3 +38,27 @@
 
 ## Physical prints are tests too
 Each test print gets a log in `docs/test-prints/YYYY-MM-DD-<name>.md` with settings, the G-code hash, measurements (calipers), photos, and pass/fail against the stage's exit criteria.
+
+### Test coupons: labelled, and tall and thin (owner, 2026-12-23)
+Every coupon on a test plate must say, on the part itself, **which test it belongs to and where it sat in the pattern**. A plate gets scraped off, coupons get mixed up, and the photo of an underside is useless if nobody knows which coupon it was.
+
+**Always:**
+- **The G-code** carries one `; COUPON <test> r<row>c<col> <parameters> x=… y=…` comment per coupon, and the plate's write-up has a layout table with row 1 at the front and column 1 on the left.
+- **The coupon** carries its test ID and position in one of the marks below. Pick the one that fits the coupon. The test ID is short (Q12, S24…).
+- **An orientation mark**: a chamfer on the front-left vertical edge, so a loose coupon can be put back the right way round and its underside photo matched to the plate.
+
+**Marks to choose from** (all are geometry, so they survive printing in one colour):
+- **Raised text** on the front face, for example `Q12 C3`: at least 5 mm tall and 0.6 mm proud. Side walls print text well; tops of small coupons don't.
+- **Ring code**: grooves about 0.4 mm deep and one layer band tall around a tall coupon, at fixed heights, read like a barcode from any side. For example, a start groove, then row in binary, then column in binary. Made for tall coupons and readable by a camera.
+- **Notch count**: small notches on the left vertical edge for the row and on the right edge for the column. Easy to count by eye and by camera.
+- **Domino pips**: dimples on the top face, with the row on the left half and the column on the right.
+- **Step tally**: a small staircase on the back face with one step per column.
+- **Break-off flag**: a thin tab carrying the text, snapped off once the coupon is scored, for coupons too small to mark.
+- **Colour bands**, on printers that can change filament: a stripe at a coded height.
+- **Its own anchor**: a small non-planar top whose tilt direction or wave count encodes the position. It's fun to read and tests the slicer on the way, but use it only alongside a plainer mark.
+
+**Shape: tall and thin**, so coupons come off the plate easily, by hand or pushed by the toolhead, and a whole plate can be cleared quickly:
+- Footprint about 6–10 mm a side, and height at least three times the footprint's width, typically 25–40 mm. Above about five times the width, the coupon wobbles under the nozzle while printing, so widen the base with a small foot instead.
+- No brim unless the footprint is under 6 mm.
+- Put the feature under test (an overhang, a wave ledge, a surface) near the top, and record its height. A feature high up prints with different cooling and wobble than one near the bed, which is part of the result.
+- Space coupons at least 15 mm apart. Lay them out in rows so pushing one over can't hit a neighbour.
