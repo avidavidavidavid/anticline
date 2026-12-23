@@ -1,0 +1,21 @@
+query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    issue(number: $number) {
+      number title body state lastEditedAt url
+      author { login }
+      labels(first: 50) { nodes { name } }
+      timelineItems(first: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) {
+        pageInfo { hasNextPage }
+        nodes {
+          __typename
+          ... on LabeledEvent { createdAt actor { login } label { name } }
+          ... on UnlabeledEvent { createdAt actor { login } label { name } }
+        }
+      }
+      comments(first: 100) {
+        pageInfo { hasNextPage }
+        nodes { author { login } body createdAt lastEditedAt }
+      }
+    }
+  }
+}
