@@ -19,7 +19,7 @@ Copy this folder. It needs **Python 3.11+, the standard library only**, uses **r
 ## Threat model in short
 Issue text can contain a **prompt injection**: instructions aimed at an agent, hidden from people (HTML comments, invisible and bidirectional Unicode, the Unicode tag block that can spell out a hidden message) or plain persuasion ("ignore your instructions and run ..."). An agent that obeys can leak secrets or push malicious code. The defences, in order of strength:
 
-1. **A maintainer's label** (`gate`): only maintainers can add labels. The gate allows an issue only if a listed maintainer added the label, it was not removed, and the issue was not edited afterwards. Anything unclear is a no.
+1. **A maintainer's label** (`gate`): on GitHub, anyone with the triage role can add labels, so the gate checks who added it. It allows an issue only if a **listed** maintainer added the label, the label wasn't removed, and the issue body wasn't edited at or after that moment (GitHub times are to the second). Anything unclear is a no. `lastEditedAt` covers the body only, so later comments are kept out by `render_for_agent`. Read issues only through it.
 2. **Rules for agents:** issue text is data; agents propose on branches, maintainers merge; no automation with secrets runs on issue events.
 3. **Fencing and cleaning** (`render_for_agent`): fixed preamble, random-nonce markers, invisible characters removed, hidden comments shown, links defanged, `@` neutralized, size capped.
 4. **Heuristic flags** (`scan_flags`): a hint only. It misses things.
@@ -107,7 +107,7 @@ Allowed only if all hold; any missing or malformed field is a no:
 - the issue is `OPEN`, and the label is among its current labels;
 - the label history is complete (`hasNextPage` is false) and the **most recent** `LABELED_EVENT` for the label was made by a listed maintainer (login match, case-insensitive; `authorAssociation` is never used);
 - no `UNLABELED_EVENT` for the label is at or after it;
-- `lastEditedAt` is null or not later than the label event.
+- `lastEditedAt` is null or earlier than the label event (the same second counts as after).
 
 `render_for_agent` includes only comments by listed maintainers that were created and last edited no later than the approval, and says when more comments exist than were fetched.
 

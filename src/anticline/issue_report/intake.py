@@ -139,7 +139,9 @@ def gate(issue: Mapping[str, object], *, label: str, maintainers: Collection[str
         * the timeline is complete (``hasNextPage`` is false) and the most recent
           ``LABELED_EVENT`` for ``label`` was made by a maintainer;
         * no ``UNLABELED_EVENT`` for it is at or after that event;
-        * ``lastEditedAt`` is null or not later than that event.
+        * ``lastEditedAt`` is null or earlier than that event. GitHub times have
+          one-second resolution, so an edit in the same second as the label
+          counts as after it (fails closed).
 
         Any missing, malformed or unparseable field gives not allowed.
     """
@@ -211,7 +213,7 @@ def gate(issue: Mapping[str, object], *, label: str, maintainers: Collection[str
         edited = _parse_time(edited_raw)
         if edited is None:
             return _deny("The issue's edit time is unreadable.")
-        if edited > approved:
+        if edited >= approved:
             return _deny("The issue was edited after the label was added; review it and re-label.")
     return GateResult(
         True, "A listed maintainer approved the issue and it is unchanged.", approved_raw
@@ -417,7 +419,7 @@ def _allowed_comments(
         edited_raw = node["lastEditedAt"]
         if edited_raw is not None:
             edited = _parse_time(edited_raw)
-            if edited is None or edited > approved:
+            if edited is None or edited >= approved:
                 continue
         kept.append((login, created.isoformat(timespec="seconds"), body))
     more = _has_next_page(connection) is not False  # True or unknown: say so
