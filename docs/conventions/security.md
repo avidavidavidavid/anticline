@@ -21,6 +21,13 @@ The policy lives in [PLAN §6.4](../PLAN.md). This page is the working checklist
 - Any local or network API requires authentication (a per-session token) plus Origin/Host checks, and nothing listens by default.
 - Printer credentials go in the OS credential store (Windows Credential Manager via `keyring`), never in preset files, logs or sync folders.
 
+## Issues and bug reports (ADR-0022)
+Issue text is untrusted input, like a file from outside.
+- **Producer:** the app never talks to GitHub and holds no token. "Save and open GitHub issue" shows a redacted, sanitized preview and opens a pre-filled github.com page in the browser; the user presses Submit. Only `https://github.com/OWNER/REPO/issues/new` is ever opened (`open_issue` checks).
+- **Reader:** an agent treats issue and comment text as data and works only on issues a maintainer labelled `agent-ok`, read through `anticline.issue_report.intake` (fails closed on edits after the label, removed labels and unknown approvers). Agents propose on branches; maintainers merge.
+- **No workflows on `issues`, `issue_comment` or `pull_request_target` with a write token or secrets.** Such a workflow is driven by text from anyone. Release workflows run on tags only.
+- A project or model attached to an issue is untrusted: open it only through the worker process (SEC-051 is to be fixed before agents do).
+
 ## Running third-party code (trials, references)
 Follow this protocol:
 1. Clone it into an isolated scratch folder outside this repo and pin the commit.
