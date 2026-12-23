@@ -1,0 +1,29 @@
+name: Bug report
+description: Something in Anticline did not work as expected.
+title: "[Bug]: "
+labels: ["bug", "from-app"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please leave out personal data and secrets (names, addresses, passwords, tokens, printer logins).
+        **Security problems do not belong here.** Use [private vulnerability reporting](https://github.com/avidavidavidavid/anticline/security/advisories/new) instead.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you were doing, what you expected, and what happened instead. Steps to make it happen again help most.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: App version, system, GPU and machine. The app's "Save and open GitHub issue" button fills this in.
+      render: text
+  - type: textarea
+    id: log
+    attributes:
+      label: Recent log
+      description: The last lines of the debug log. Check them for anything private first.
+      render: text
