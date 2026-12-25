@@ -11,9 +11,10 @@ Context:
     The model is the owner's heavily modified A1 mini print head in ``3d_models/``,
     which only exists in a source checkout; without it only the cone is drawn.
 
-    Other printers are drawn from the parts in their config (``HeadPart``, ADR-0023):
-    unlike the CAD model, those are also what the collision check tests. A printer
-    with neither gets a flat stand-in.
+    The P1S and H2D have packaged models of their own (``ui.head_look``, ADR-0024).
+    Any other printer is drawn from the parts in its config (``HeadPart``, ADR-0023),
+    which are also what the collision check tests. A printer with neither gets a flat
+    stand-in.
 """
 
 from __future__ import annotations

@@ -42,6 +42,7 @@ from anticline.model.body import Body
 from anticline.toolpath.flow import move_flows, move_heights
 from anticline.toolpath.ir import Feature, Toolpath
 from anticline.ui.confetti import ConfettiBurst
+from anticline.ui.head_look import HeadLook
 from anticline.ui.theme import TOKENS, Tokens
 
 CAMERA_AZIMUTH_DEG: Final = -22.0
@@ -154,6 +155,11 @@ WARMUP_POSITION: Final = (0.0, 0.0, -100_000.0)
 """Where the print head is drawn while warming up: far outside any view, mm."""
 TOOLHEAD_COLOR: Final = (0.72, 0.78, 0.86)
 TOOLHEAD_OPACITY: Final = 0.23  # owner, 2026-12-05: two-thirds of the first 0.35
+HEAD_LOOK_OPACITY: Final = 0.5
+"""Realistic print heads (ADR-0024). Less see-through than the plain ones: only the
+nearest surface is drawn, so the toolpath shows through one layer instead of many."""
+HEAD_GLASS_OPACITY: Final = 0.2
+"""See-through covers of a realistic head (the H2D's smoked front cover)."""
 CONE_COLOR: Final = (0.35, 0.66, 0.90)
 CONE_OPACITY: Final = 0.35
 """Print head (graphics only) and clearance cone in Preview: see-through, so the
@@ -1337,18 +1343,47 @@ class Viewport:
 
     def set_toolhead(
         self,
-        model: Sequence[TriMesh],
+        model: Sequence[TriMesh] | HeadLook,
         cone: tuple[NDArray[np.float32], NDArray[np.int32]] | None,
     ) -> None:
-        """Set the print-head graphic: meshes and cone, both with the tip at the origin.
+        """Set the print-head graphic: the head and its cone, tips at the origin.
+
+        Args:
+            model: A realistic head in its own colours, or plain meshes, which are all
+                drawn in one colour.
+            cone: The clearance cone's ``(vertices, faces)``, or None if not measured.
 
         Context:
             Graphics only (owner decision, PLAN S6): the cone shows the measured
-            clearance; the CAD model is just there to recognise the head.
+            clearance; the head is just there to recognise it.
         """
         for child in list(self._toolhead_group.children):
             self._toolhead_group.remove(child)
-        for mesh in model:
+        if isinstance(model, HeadLook):
+            self._add_head_look(model)
+        else:
+            self._add_plain_head(model)
+        if cone is not None:
+            vertices, faces = cone
+            self._toolhead_group.add(
+                gfx.Mesh(
+                    gfx.Geometry(positions=vertices, indices=faces),
+                    gfx.MeshBasicMaterial(
+                        color=CONE_COLOR,
+                        opacity=CONE_OPACITY,
+                        alpha_mode="blend",
+                        depth_write=False,
+                        side="both",
+                        pick_write=False,
+                    ),
+                    render_order=4,
+                )
+            )
+        self._update_toolhead_visibility()
+
+    def _add_plain_head(self, meshes: Sequence[TriMesh]) -> None:
+        """Draw meshes as one-coloured ghosts, every surface see-through."""
+        for mesh in meshes:
             positions, normals = flat_shaded(mesh)
             indices = np.arange(len(positions), dtype=np.int32).reshape(-1, 3)
             self._toolhead_group.add(
@@ -1363,22 +1398,42 @@ class Viewport:
                     ),
                 )
             )
-        if cone is not None:
-            vertices, faces = cone
-            self._toolhead_group.add(
-                gfx.Mesh(
-                    gfx.Geometry(positions=vertices, indices=faces),
-                    gfx.MeshBasicMaterial(
-                        color=CONE_COLOR,
-                        opacity=CONE_OPACITY,
-                        alpha_mode="blend",
-                        depth_write=False,
-                        side="both",
-                        pick_write=False,
-                    ),
-                )
+
+    def _add_head_look(self, look: HeadLook) -> None:
+        """Draw a realistic head so that only its nearest surface is see-through.
+
+        Algorithm:
+            A detailed head has many surfaces behind each other. Blended all together
+            they are a blur, so it is drawn twice: first only into the depth buffer
+            (nothing visible), then in colour where it is the nearest surface. The print
+            is opaque and drawn before both, so it still shows through. See-through
+            covers come last and leave the depth alone, so what is behind them shows.
+        """
+
+        def add(faces: NDArray[np.int32], material: Any, order: int) -> None:
+            if len(faces) == 0:
+                return
+            geometry = gfx.Geometry(
+                positions=look.vertices, normals=look.normals, colors=look.colors, indices=faces
             )
-        self._update_toolhead_visibility()
+            self._toolhead_group.add(gfx.Mesh(geometry, material, render_order=order))
+
+        def colored(opacity: float, depth_compare: str) -> Any:
+            return gfx.MeshPhongMaterial(
+                color_mode="vertex",
+                opacity=opacity,
+                alpha_mode="blend",
+                depth_write=False,
+                depth_compare=depth_compare,
+                pick_write=False,
+            )
+
+        depth_only = gfx.MeshBasicMaterial(
+            opacity=0.0, alpha_mode="blend", depth_write=True, pick_write=False
+        )
+        add(look.solid, depth_only, 1)
+        add(look.solid, colored(HEAD_LOOK_OPACITY, "<="), 2)
+        add(look.glass, colored(HEAD_GLASS_OPACITY, "<"), 3)
 
     def warm_up_toolhead(self, frames: int = 3) -> None:
         """Draw the print head a few frames far out of view, to build its GPU state.
