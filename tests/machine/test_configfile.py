@@ -48,7 +48,7 @@ def machine_doc() -> Doc:
     return doc
 
 
-BUILTIN_IDS: frozenset[str] = frozenset({"bambu_a1_mini", "bambu_p1s", "qidi_plus4"})
+BUILTIN_IDS: frozenset[str] = frozenset({"bambu_a1_mini", "bambu_h2d", "bambu_p1s", "qidi_plus4"})
 """The machine configs shipped with Anticline (P1S 2026-12-06, Qidi Plus 4 2026-12-11)."""
 
 

@@ -41,17 +41,22 @@ MACHINE_CONFIG_SCHEMA_VERSION: Final = 1
 SYSTEM_CONFIG_SCHEMA_VERSION: Final = 1
 """Current system-config format version."""
 
-type Id = Annotated[str, msgspec.Meta(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+type Id = Annotated[str, msgspec.Meta(pattern=r"^[a-z][a-z0-9_]{0,63}\Z")]
 """Stable snake_case identifier used for cross-references between files."""
 
 type DisplayName = Annotated[
-    str, msgspec.Meta(min_length=1, max_length=120, pattern=r"^[^\x00-\x1f\x7f]+$")
+    str, msgspec.Meta(min_length=1, max_length=120, pattern=r"^[^\x00-\x1f\x7f]+\Z")
 ]
 """A name shown to the user and written into G-code comments: no control characters,
 so a newline can't start a G-code line (security audit F1, SEC-026)."""
 type PositiveMm = Annotated[float, msgspec.Meta(gt=0.0, le=100_000.0)]
 type NonNegativeMm = Annotated[float, msgspec.Meta(ge=0.0, le=100_000.0)]
 type Coordinate = Annotated[float, msgspec.Meta(ge=-100_000.0, le=100_000.0)]
+type HeadOffset = Annotated[float, msgspec.Meta(ge=-250.0, le=250.0)]
+"""Sideways distance from the nozzle axis on a print head, mm. Bounded because the
+collision check looks at the bed area under each part (configs are untrusted)."""
+type HeadHeight = Annotated[float, msgspec.Meta(gt=0.0, le=500.0)]
+"""Height above the nozzle tip on a print head, mm (nothing else is as low as the tip)."""
 type PositiveRate = Annotated[float, msgspec.Meta(gt=0.0, le=10_000_000.0)]
 type TemperatureC = Annotated[float, msgspec.Meta(gt=0.0, le=1000.0)]
 
@@ -142,6 +147,28 @@ class Clearance(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields
     measured: bool = True
 
 
+class HeadPart(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """One convex solid of a print head (ADR-0023), e.g. a fan duct.
+
+    Context:
+        ``machine.headshape`` draws these in Preview and tests them against printed
+        material. Points, not boxes, so that chamfered ducts keep their shape. The
+        nozzle itself isn't a part: the clearance cone starts at its tip, and a part
+        there would "hit" every layer that rises next to it.
+
+    Attributes:
+        name: What it is, shown when it would hit something ("right_fan_duct").
+        points_mm: Its corners (x, y, z) relative to the nozzle tip, +X right, +Y to
+            the back, +Z up. The part is their convex hull.
+    """
+
+    name: Id
+    points_mm: Annotated[
+        tuple[tuple[HeadOffset, HeadOffset, HeadHeight], ...],
+        msgspec.Meta(min_length=4, max_length=64),
+    ]
+
+
 class ExtruderToolhead(
     msgspec.Struct,
     tag_field="type",
@@ -164,14 +191,18 @@ class ExtruderToolhead(
         max_nozzle_temp_c: Highest hot-end temperature the toolhead allows.
         clearance: Simplified collision envelope.
         offset_mm: Mount offset from the machine's tool reference point (x, y, z).
+        shape: The head's measured shape as convex parts (ADR-0023), or empty if it
+            hasn't been measured. Drawn in Preview, and tested by the collision check
+            in addition to the clearance cone; it never relaxes the cone.
     """
 
-    name: Annotated[str, msgspec.Meta(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,15}$")]
+    name: Annotated[str, msgspec.Meta(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,15}\Z")]
     nozzle_diameter_mm: Annotated[float, msgspec.Meta(gt=0.0, le=5.0)]
     nozzle_height_mm: NonNegativeMm
     max_nozzle_temp_c: TemperatureC
     clearance: Clearance
     offset_mm: tuple[Coordinate, Coordinate, Coordinate] = (0.0, 0.0, 0.0)
+    shape: Annotated[tuple[HeadPart, ...], msgspec.Meta(max_length=32)] = ()
 
 
 type Toolhead = ExtruderToolhead

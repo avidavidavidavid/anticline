@@ -130,6 +130,11 @@ classDiagram
         +float max_nozzle_temp_c
         +Clearance clearance
         +tuple offset_mm
+        +tuple~HeadPart~ shape
+    }
+    class HeadPart {
+        +str name
+        +tuple points_mm
     }
     class MachineLibrary {
         +Mapping configs
@@ -140,6 +145,7 @@ classDiagram
     MachineEntry --> FileExportConnection
     MachineEntry ..> MachineConfig : machine_config id
     MachineConfig "1" o-- "*" ExtruderToolhead
+    ExtruderToolhead "1" o-- "*" HeadPart
     MachineLibrary "1" o-- "*" MachineConfig
 ```
 

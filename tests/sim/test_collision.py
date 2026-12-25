@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 
 import msgspec
 import numpy as np
@@ -12,7 +13,7 @@ from hypothesis import strategies as st
 from numpy.typing import NDArray
 
 from anticline.machine.clearance import ClearanceCone
-from anticline.machine.config import MachineConfig
+from anticline.machine.config import HeadPart, MachineConfig
 from anticline.machine.configfile import builtin_machine_configs
 from anticline.model.project import Plate
 from anticline.sim import collision
@@ -748,9 +749,11 @@ def check_counter(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     calls: list[int] = []
     real = collision.check_collisions
 
-    def counting(path: Toolpath, cone: ClearanceCone | None) -> SafetyReport:
+    def counting(
+        path: Toolpath, cone: ClearanceCone | None, *, shape: Sequence[HeadPart] = ()
+    ) -> SafetyReport:
         calls.append(1)
-        return real(path, cone)
+        return real(path, cone, shape=shape)
 
     monkeypatch.setattr(collision, "check_collisions", counting)
     return calls

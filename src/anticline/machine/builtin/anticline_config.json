@@ -18,6 +18,14 @@
       }
     },
     {
+      "id": "h2d",
+      "machine_config": "bambu_h2d",
+      "name": "Bambu Lab H2D (preview only)",
+      "connection": {
+        "type": "file_export"
+      }
+    },
+    {
       "id": "qidi_plus4",
       "machine_config": "qidi_plus4",
       "name": "Qidi Plus 4",

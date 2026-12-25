@@ -9,6 +9,7 @@ import pytest
 from PySide6 import QtWidgets
 from pytestqt.qtbot import QtBot
 
+from anticline.machine.configfile import builtin_machine_configs
 from anticline.ui import window as window_module
 from anticline.ui.startup import load_startup
 
@@ -46,7 +47,7 @@ def _calls(w: window_module.MainWindow) -> list[tuple[Any, ...]]:
     return w.viewport.toolhead_calls
 
 
-def test_p1s_gets_the_placeholder_once_the_toolhead_is_loaded(
+def test_p1s_gets_its_head_parts_once_the_toolhead_is_loaded(
     win: window_module.MainWindow,
 ) -> None:
     win._toolhead_loaded = True
@@ -55,7 +56,8 @@ def test_p1s_gets_the_placeholder_once_the_toolhead_is_loaded(
     calls = _calls(win)
     assert calls, "set_toolhead was not called"
     meshes, cone = calls[-1][0], calls[-1][1]
-    assert len(meshes) == 2  # the two stand-in plates, not CAD meshes
+    # Its nozzle and its measured parts (ADR-0023), not CAD meshes.
+    assert len(meshes) == 1 + len(builtin_machine_configs()["bambu_p1s"].toolheads[0].shape)
     assert cone is not None
 
 

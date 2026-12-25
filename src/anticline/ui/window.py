@@ -1955,8 +1955,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def _show_toolhead_for(self, machine: MachineConfig) -> None:
         """Give the viewport ``machine``'s head graphic and clearance cone.
 
-        The CAD model is the A1 mini's head; other machines get a flat stand-in
-        built from their clearance values (``toolhead.placeholder_head``).
+        The CAD model is the A1 mini's head; other machines are drawn from the head
+        parts in their config, or as a flat stand-in (``toolhead.head_meshes``).
         """
         self.viewport.set_toolhead(
             head_meshes(machine, self._toolhead_model), clearance_cone_mesh(machine)

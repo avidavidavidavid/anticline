@@ -40,8 +40,13 @@ def test_schema_versions() -> None:
     assert SYSTEM_CONFIG_SCHEMA_VERSION == 1
 
 
-def test_builtin_machines_are_a1_mini_p1s_and_qidi_plus4() -> None:
-    assert set(builtin_machine_configs()) == {"bambu_a1_mini", "bambu_p1s", "qidi_plus4"}
+def test_builtin_machines_are_the_a1_mini_p1s_h2d_and_qidi_plus4() -> None:
+    assert set(builtin_machine_configs()) == {
+        "bambu_a1_mini",
+        "bambu_h2d",
+        "bambu_p1s",
+        "qidi_plus4",
+    }
 
 
 class TestA1MiniValues:
@@ -132,7 +137,7 @@ class TestBuiltinSystem:
     def test_contents(self) -> None:
         machines = builtin_machine_configs()
         system = builtin_system_config(machines)
-        assert [m.id for m in system.machines] == ["a1_mini", "p1s", "qidi_plus4"]
+        assert [m.id for m in system.machines] == ["a1_mini", "p1s", "h2d", "qidi_plus4"]
         entry = system.machines[0]
         assert entry.id == "a1_mini"
         assert entry.machine_config == "bambu_a1_mini"

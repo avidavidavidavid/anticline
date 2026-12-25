@@ -196,7 +196,10 @@ class GcodeTemplates:
                 layer_change=(folder / "layer_change.gcode").read_text(encoding="utf-8"),
             )
         except OSError as exc:
-            raise PostError(f"no G-code templates for printer {machine_id!r}") from exc
+            raise PostError(
+                f"there is no start and end G-code for printer {machine_id!r} yet, so it can "
+                "slice and preview but not export"
+            ) from exc
 
 
 @dataclass(frozen=True, slots=True)

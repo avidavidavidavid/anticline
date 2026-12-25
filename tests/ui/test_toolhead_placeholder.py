@@ -70,10 +70,12 @@ def test_head_meshes_gives_the_model_for_the_a1_mini() -> None:
     assert head_meshes(_a1(), model) == model
 
 
-def test_head_meshes_gives_the_placeholder_for_the_p1s() -> None:
+def test_head_meshes_gives_the_placeholder_for_a_head_without_parts() -> None:
+    qidi = builtin_machine_configs()["qidi_plus4"]
+    assert qidi.toolheads[0].shape == ()
     model = [TriMesh(np.zeros((3, 3)), np.array([[0, 1, 2]], np.int32))]
-    out = head_meshes(_p1s(), model)
+    out = head_meshes(qidi, model)
     assert len(out) == 2
     assert all(m is not model[0] for m in out)
-    # With no CAD meshes at all the P1S still gets its stand-in.
-    assert len(head_meshes(_p1s(), [])) == 2
+    # With no CAD meshes at all it still gets its stand-in.
+    assert len(head_meshes(qidi, [])) == 2

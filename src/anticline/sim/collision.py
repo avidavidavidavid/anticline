@@ -8,7 +8,7 @@ Context:
     current layer). Owner decisions (PLAN S6): the measured clearance cone
     (``machine.clearance.ClearanceCone``) is the toolhead; CAD is graphics only.
 
-    Three checks, all reported as ``toolpath.safety.Violation`` so that export is
+    Four checks, all reported as ``toolpath.safety.Violation`` so that export is
     blocked the same way as for off-bed moves:
 
     1. **Cone vs earlier layers.** Layers are taken in print order (by layer
@@ -23,6 +23,10 @@ Context:
     3. **Gantry.** Material more than the tip-to-gantry height above the nozzle
        anywhere would hit the X gantry (PLAN S10; mainly a sequential-printing
        concern).
+    4. **Head shape vs earlier layers** (ADR-0023). Like check 1, for the parts of a
+       measured head that reach below the round cone somewhere, such as the corner
+       of a fan duct on a diagonal nobody measured. It only ever adds refusals: the
+       cone and slope limits stand as they are.
 
 Algorithm (check 1):
     The comparison is done all at once per layer with a *cone dilation* of H:
@@ -32,6 +36,13 @@ Algorithm (check 1):
     ``G(x) = max_L (L + step - C(D_L(x)))``. The "+ step" makes the quantized
     result an over-estimate (never misses a collision). Only levels above the
     lowest nozzle height of the layer matter, so planar layers skip the work.
+
+Algorithm (check 4):
+    A part is replaced by upright boxes at or below its underside
+    (``machine.headshape``). A box with underside b collides at (x, z) iff the highest
+    material anywhere under it, ``max H(x + d)`` over the box's rectangle, is above
+    z + b. That is a sliding-window maximum, separable in X and Y. Boxes that lie
+    above the cone, or above everything printed so far, are skipped.
 
 Straight-up moves (S15):
     A move straight up can't hit anything its start point doesn't: raising the
@@ -51,16 +62,19 @@ Limits (documented, MVP):
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from typing import Final
 
 import numpy as np
 
-# scipy ships without type stubs; only distance_transform_edt is used here.
+# scipy ships without type stubs; only distance_transform_edt and maximum_filter1d are used.
 import scipy.ndimage  # type: ignore[import-untyped]
 from numpy.typing import NDArray
 
 from anticline.machine.clearance import ClearanceCone, ClearanceError
-from anticline.machine.config import MachineConfig
+from anticline.machine.config import HeadPart, MachineConfig
+from anticline.machine.configfile import head_shape
+from anticline.machine.headshape import HeadBox, head_boxes, uncovered_boxes
 from anticline.sim.heightfield import DEFAULT_CELL_MM, Heightfield
 from anticline.toolpath.ir import Feature, Toolpath
 from anticline.toolpath.safety import MAX_REPORTED, SafetyReport, Violation, check_toolpath
@@ -81,7 +95,11 @@ SAME_XY_MM: Final = 1e-6
 
 
 def check_collisions(
-    toolpath: Toolpath, cone: ClearanceCone | None, *, cell: float = DEFAULT_CELL_MM
+    toolpath: Toolpath,
+    cone: ClearanceCone | None,
+    *,
+    shape: Sequence[HeadPart] = (),
+    cell: float = DEFAULT_CELL_MM,
 ) -> SafetyReport:
     """Find moves where the toolhead would hit printed material, or climb too steeply.
 
@@ -89,6 +107,8 @@ def check_collisions(
         toolpath: The planned moves (machine coordinates, mm).
         cone: The toolhead's measured clearance cone, or None if not measured (then
             only flat extrusion is allowed).
+        shape: The head's measured parts (``ExtruderToolhead.shape``), tested as well
+            as the cone. Ignored without a cone: nothing but flat extrusion passes then.
         cell: Height-map cell size, mm.
 
     Returns:
@@ -98,7 +118,7 @@ def check_collisions(
     Complexity:
         Planar layers: O(layer moves) plus one deposit per layer. Non-planar
         layers: up to ``MAX_LEVELS`` distance transforms of the window around the
-        layer.
+        layer, plus two linear passes per head box that could reach the material.
     """
     n = len(toolpath)
     if n < 2:
@@ -106,7 +126,8 @@ def check_collisions(
     bad_rows: dict[int, str] = {}
     _check_slopes(toolpath, cone, bad_rows)
     if cone is not None:
-        _check_against_earlier_layers(toolpath, cone, cell, bad_rows)
+        boxes = uncovered_boxes(head_boxes(shape), cone)
+        _check_against_earlier_layers(toolpath, cone, boxes, cell, bad_rows)
     rows = sorted(bad_rows)
     listed = tuple(
         Violation(r, tuple(float(c) for c in toolpath.pos[r]), bad_rows[r])  # type: ignore[arg-type]
@@ -186,9 +207,13 @@ def _layer_order(labels: NDArray[np.float32]) -> NDArray[np.float64]:
 
 
 def _check_against_earlier_layers(
-    toolpath: Toolpath, cone: ClearanceCone, cell: float, bad_rows: dict[int, str]
+    toolpath: Toolpath,
+    cone: ClearanceCone,
+    boxes: Sequence[HeadBox],
+    cell: float,
+    bad_rows: dict[int, str],
 ) -> None:
-    """Checks 1 and 3: every move of a layer against material from earlier layers."""
+    """Checks 1, 3 and 4: every move of a layer against material from earlier layers."""
     pos = toolpath.pos
     layer = _layer_order(toolpath.layer)
     z_span = float(pos[:, 2].max() - pos[:, 2].min())
@@ -220,7 +245,7 @@ def _check_against_earlier_layers(
         if h_max > z_floor + TOLERANCE_MM and not lifts.all():
             keep = ~lifts
             _check_layer(
-                field, cone, tan_a, starts[keep], ends[keep], moves[keep], z_floor, bad_rows
+                field, cone, boxes, tan_a, starts[keep], ends[keep], moves[keep], z_floor, bad_rows
             )
         printing = moves[extruding[moves]]
         if len(printing):
@@ -232,6 +257,7 @@ def _check_against_earlier_layers(
 def _check_layer(
     field: Heightfield,
     cone: ClearanceCone,
+    boxes: Sequence[HeadBox],
     tan_a: float,
     starts: NDArray[np.float64],
     ends: NDArray[np.float64],
@@ -262,6 +288,64 @@ def _check_layer(
             row,
             f"the toolhead would hit printed material ({float(worst[index]):.2f} mm too low)",
         )
+    for box in boxes:
+        if field.max_height <= z_floor + box.bottom_mm + TOLERANCE_MM:
+            continue  # nothing printed so far reaches up to this box
+        excess = _highest_under(field, box, iy, ix) - box.bottom_mm - points[:, 2]
+        worst = np.full(len(starts), -np.inf)
+        np.maximum.at(worst, move_of, excess)
+        for index in np.flatnonzero(worst > TOLERANCE_MM):
+            bad_rows.setdefault(
+                int(moves[index]) + 1,
+                f"the print head's {box.name.replace('_', ' ')} would hit printed material "
+                f"({float(worst[index]):.2f} mm too low)",
+            )
+
+
+def _highest_under(
+    field: Heightfield, box: HeadBox, iy: NDArray[np.intp], ix: NDArray[np.intp]
+) -> NDArray[np.float64]:
+    """Highest material under a head box, per nozzle position (check 4).
+
+    Args:
+        field: The height map, mm.
+        box: The box, relative to the nozzle tip.
+        iy: Row of the height map under each nozzle position (k,).
+        ix: Column (k,).
+
+    Returns:
+        ``max H`` over the box's rectangle around each position, mm, float64 (k,);
+        -inf where the rectangle is off the map (nothing is printed there).
+
+    Algorithm:
+        In cells, the rectangle spans offsets [lo, hi] on each axis, widened so that a
+        nozzle and material anywhere in their cells are still caught (up to one cell
+        too much, never too little). Only the map around the positions is used. The
+        sliding maximum of a centred window at j covers j - n//2 .. j - n//2 + n - 1,
+        so the window starting at i is read at i + n//2.
+
+    Complexity:
+        O(cells in reach + k), independent of the box's size.
+    """
+
+    def span(low_mm: float, high_mm: float) -> tuple[int, int]:
+        return math.ceil(low_mm / field.cell - 1.0), math.floor(high_mm / field.cell + 1.0)
+
+    (row_lo, row_hi), (col_lo, col_hi) = span(box.y0_mm, box.y1_mm), span(box.x0_mm, box.x1_mm)
+    row0, col0 = int(iy.min()) + row_lo, int(ix.min()) + col_lo
+    row1, col1 = int(iy.max()) + row_hi + 1, int(ix.max()) + col_hi + 1
+    area = np.full((row1 - row0, col1 - col0), -np.inf, dtype=np.float32)
+    top, left = max(row0, 0), max(col0, 0)
+    inside = field.heights[top : max(row1, 0), left : max(col1, 0)]
+    if inside.size:
+        area[
+            top - row0 : top - row0 + inside.shape[0], left - col0 : left - col0 + inside.shape[1]
+        ] = inside
+    for axis, size in ((0, row_hi - row_lo + 1), (1, col_hi - col_lo + 1)):
+        area = scipy.ndimage.maximum_filter1d(area, size, axis=axis, mode="constant", cval=-np.inf)
+    rows = iy - int(iy.min()) + (row_hi - row_lo + 1) // 2
+    cols = ix - int(ix.min()) + (col_hi - col_lo + 1) // 2
+    return area[rows, cols].astype(np.float64)
 
 
 def _window(
@@ -383,7 +467,8 @@ def check_print(toolpath: Toolpath, machine: MachineConfig) -> SafetyReport:
         The single gate the G-code writer and the Preview run. Bounds problems are
         reported on their own (a path off the bed needs fixing first); otherwise
         the collision, slope and gantry checks of ``check_collisions`` run with the
-        machine's measured cone (or without one: then only flat extrusion passes).
+        machine's measured cone (or without one: then only flat extrusion passes)
+        and its head shape (ADR-0023).
 
         S20: Slice runs the gate, then Export (the G-code writer) runs it again on
         the same toolpath: about half the export time on a large part. The last
@@ -402,7 +487,11 @@ def check_print(toolpath: Toolpath, machine: MachineConfig) -> SafetyReport:
     ):
         return cached[3]
     bounds = check_toolpath(toolpath, machine)
-    report = bounds if not bounds.ok else check_collisions(toolpath, gate_cone(machine))
+    report = (
+        bounds
+        if not bounds.ok
+        else check_collisions(toolpath, gate_cone(machine), shape=head_shape(machine))
+    )
     _last_check = (toolpath, machine, signature, report)
     return report
 

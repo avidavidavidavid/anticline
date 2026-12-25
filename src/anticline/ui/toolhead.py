@@ -10,6 +10,10 @@ Context:
 
     The model is the owner's heavily modified A1 mini print head in ``3d_models/``,
     which only exists in a source checkout; without it only the cone is drawn.
+
+    Other printers are drawn from the parts in their config (``HeadPart``, ADR-0023):
+    unlike the CAD model, those are also what the collision check tests. A printer
+    with neither gets a flat stand-in.
 """
 
 from __future__ import annotations
@@ -25,12 +29,16 @@ from anticline.io.importer import ImportResult, ModelImportError, import_file
 from anticline.io.step_mesh import TriMesh
 from anticline.machine.clearance import ClearanceCone, ClearanceError
 from anticline.machine.config import MachineConfig
+from anticline.machine.configfile import head_shape
+from anticline.machine.headshape import part_mesh
 from anticline.ui.startup import DEV_MODELS_DIR
 
 TOOLHEAD_MODEL: Final = DEV_MODELS_DIR / "Bambu Labs A1 Mini printhead.STEP"
 """The owner's print-head model (graphics only; Z up as exported)."""
 HEAD_MODEL_MACHINES: Final = frozenset({"bambu_a1_mini"})
-"""Machines whose print head ``TOOLHEAD_MODEL`` is; others get ``placeholder_head``."""
+"""Machines whose print head ``TOOLHEAD_MODEL`` is; others: ``head_meshes``."""
+NOZZLE_FLANK: Final = 0.7
+"""How fast the drawn nozzle widens upwards, mm per mm (about 35 degrees each side)."""
 PLACEHOLDER_THICKNESS_MM: Final = 0.6
 """Thickness of the stand-in head's flat plates."""
 TIP_BAND_MM: Final = 0.05
@@ -66,12 +74,19 @@ def tip_local(meshes: Sequence[TriMesh]) -> list[TriMesh]:
     return [TriMesh(m.vertices - tip, m.faces) for m in meshes]
 
 
-def _disc(radius: float, z: float, thickness: float, segments: int = 48) -> TriMesh:
-    """A flat, closed disc (a short cylinder) of ``radius`` whose underside is at ``z``, mm."""
+def _disc(
+    radius: float, z: float, thickness: float, segments: int = 48, top_radius: float | None = None
+) -> TriMesh:
+    """A closed disc (a short cylinder) of ``radius`` whose underside is at ``z``, mm.
+
+    With ``top_radius`` the upper face has that radius instead (a cone's frustum).
+    """
     angles = np.linspace(0.0, 2.0 * np.pi, segments, endpoint=False)
-    ring = np.stack([radius * np.cos(angles), radius * np.sin(angles)], axis=1)
-    bottom = np.column_stack([ring, np.full(segments, z)])
-    top = np.column_stack([ring, np.full(segments, z + thickness)])
+    ring = np.stack([np.cos(angles), np.sin(angles)], axis=1)
+    bottom = np.column_stack([ring * radius, np.full(segments, z)])
+    top = np.column_stack(
+        [ring * (radius if top_radius is None else top_radius), np.full(segments, z + thickness)]
+    )
     centres = np.array([[0.0, 0.0, z], [0.0, 0.0, z + thickness]])
     vertices = np.vstack([bottom, top, centres])
     i = np.arange(segments)
@@ -92,7 +107,7 @@ def placeholder_head(machine: MachineConfig) -> list[TriMesh]:
     """A flat stand-in print head for a machine with no CAD model, tip at the origin.
 
     Context:
-        Owner (2026-12-06), for the P1S until it is measured: show the clearance
+        Owner (2026-12-06), for a printer whose head isn't measured: show the clearance
         characteristics "offset but flat" on the 3D toolhead, so it's visible that
         the machine's values are used. Two flat plates: the heater block's
         underside at ``nozzle_height_mm`` above the tip, as wide as the clearance
@@ -118,11 +133,39 @@ def placeholder_head(machine: MachineConfig) -> list[TriMesh]:
     ]
 
 
+def shaped_head(machine: MachineConfig) -> list[TriMesh]:
+    """The machine's measured head parts as meshes, plus its nozzle; tip at the origin.
+
+    Context:
+        ADR-0023. What is drawn is exactly what the collision check tests, except the
+        nozzle: the config has no part for it, so it is drawn from the cone's start
+        radius (the tip's flat) up to the heater block.
+
+    Returns:
+        The nozzle first, then the parts in config order; empty without parts.
+    """
+    shape = head_shape(machine)
+    if not shape:
+        return []
+    toolhead = machine.toolheads[0]
+    start = toolhead.clearance.cone_start_radius_mm
+    radius = toolhead.nozzle_diameter_mm / 2.0 if start is None else start
+    height = max(toolhead.nozzle_height_mm, PLACEHOLDER_THICKNESS_MM)
+    nozzle = _disc(radius, 0.0, height, top_radius=radius + NOZZLE_FLANK * height)
+    return [nozzle, *(TriMesh(*part_mesh(part)) for part in shape)]
+
+
 def head_meshes(machine: MachineConfig, model: Sequence[TriMesh]) -> list[TriMesh]:
-    """The head graphic for ``machine``: the CAD ``model`` if it is that machine's head."""
+    """The head graphic for ``machine``, tip at the origin.
+
+    Returns:
+        The CAD ``model`` if it is that machine's head; otherwise the head parts from
+        its config (a user's copy made before the built-in had parts shows the
+        built-in's); otherwise the flat stand-in.
+    """
     if (machine.based_on or machine.id) in HEAD_MODEL_MACHINES:
         return list(model)
-    return placeholder_head(machine)
+    return shaped_head(machine) or placeholder_head(machine)
 
 
 def load_toolhead_model(path: Path = TOOLHEAD_MODEL) -> list[TriMesh] | str:
