@@ -47,6 +47,10 @@ Every coupon on a test plate must say, on the part itself, **which test it belon
 - **The coupon** carries its test ID and position in one of the marks below. Pick the one that fits the coupon. The test ID is short (Q12, S24…).
 - **An orientation mark**: a chamfer on the front-left vertical edge, so a loose coupon can be put back the right way round and its underside photo matched to the plate.
 
+**A plate marker, on printers with a camera:** one ArUco marker (dictionary `DICT_4X4_50`) printed on the plate, in front where the camera sees it best. The plate's write-up records its ID, next to the layout table and the G-code hash. It identifies the plate and gives a camera the plate's position, so each coupon can be found in the picture. It doesn't replace the marks on the coupons, which still identify a coupon once it's off the plate.
+- Print it as a white tile, 0.6 mm thick, with the marker's dark cells left as holes so the black PEI shows through. One filament is enough.
+- Make the marker at least **40 mm across** (5 mm cells, 8 × 8 cells with a 1-cell white border). On the Qidi Plus 4's camera a 40 mm marker read with default settings, a 32 mm one only with tuning, and a 24 mm one not at all (spike, 2026-12-24).
+
 **Marks to choose from** (all are geometry, so they survive printing in one colour):
 - **Raised text** on the front face, for example `Q12 C3`: at least 5 mm tall and 0.6 mm proud. Side walls print text well; tops of small coupons don't.
 - **Ring code**: grooves about 0.4 mm deep and one layer band tall around a tall coupon, at fixed heights, read like a barcode from any side. For example, a start groove, then row in binary, then column in binary. Made for tall coupons and readable by a camera.
