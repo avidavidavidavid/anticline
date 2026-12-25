@@ -1,6 +1,6 @@
 # ADR-0023: Measured head shapes, beside the clearance cone
 
-**Status:** Accepted, 2026-12-25
+**Status:** Accepted, 2026-12-25. Point 4 (what Preview draws) is replaced by [ADR-0024](0024-realistic-head-models-in-preview.md).
 
 ## Context
 The clearance cone (PLAN S6) is one relief angle all the way round, measured with a goniometer. It sets the slope limit and it is what the collision check tests. That fits the A1 mini. The P1S and H2D heads are not round:
