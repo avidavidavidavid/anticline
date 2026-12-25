@@ -17,9 +17,11 @@ import getpass
 import ipaddress
 import re
 import socket
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
 # Redaction is linear in the input, but every pass still costs time, so hostile
 # megabyte inputs are cut first. The marker makes the cut visible; cutting an
@@ -37,6 +39,7 @@ USER_PLACEHOLDER = "<user>"
 HOST_PLACEHOLDER = "<host>"
 EMAIL_PLACEHOLDER = "<email>"
 IP_PLACEHOLDER = "<ip>"
+MAC_PLACEHOLDER = "<mac>"
 SECRET_PLACEHOLDER = "<redacted>"  # noqa: S105 - a placeholder, not a credential
 
 # --- patterns -----------------------------------------------------------------
@@ -44,7 +47,11 @@ SECRET_PLACEHOLDER = "<redacted>"  # noqa: S105 - a placeholder, not a credentia
 # quantified parts can match the same characters, so hostile input cannot make
 # the regex engine backtrack catastrophically (checked on 1 MB inputs).
 
-_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){1,10}")
+_EMAIL_RE = re.compile(
+    r"[A-Za-z0-9._%+-]{1,64}[@\uff20\ufe6b][A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){1,10}"
+)
+# Network hardware address: six hex pairs with one kind of separator (: or -).
+_MAC_RE = re.compile(r"(?i)\b[0-9a-f]{2}([:-])(?:[0-9a-f]{2}\1){4}[0-9a-f]{2}\b")
 _IPV4_RE = re.compile(r"(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)")
 # A syntactic candidate only; ``ipaddress`` decides whether it is a real address,
 # so times such as "12:34:56" and C++ scopes such as "std::string" are left alone.
@@ -79,7 +86,18 @@ _TOKEN_RES = (
 _KV_SECRET_RE = re.compile(
     r"(?i)\b([\w.-]{0,40}?(?:password|passwd|pwd|secret|token|api[_-]?key|apikey|"
     r"access[_-]?key|private[_-]?key)[\w.-]{0,40}[\"']?\s*[:=]\s*)"
-    r"(?:\"[^\"\r\n]{1,500}\"|'[^'\r\n]{1,500}'|[^\s\"',;&]{1,500})"
+    r"(?:\"[^\"\r\n]{1,500}\"|'[^'\r\n]{1,500}'|[^\r\n\"',;&]{1,200})"  # SSIDs contain spaces
+)
+
+
+# Identifying values by key name: wifi_ssid=..., Serial number: ..., printer_mac=...
+# Kept apart from the secret keys above because these words are common inside other
+# words ("machine" contains "mac"); here the key must end at a word boundary.
+# The unquoted value runs to a separator, so an SSID with spaces is covered.
+_ID_KV_RE = re.compile(
+    r"(?i)\b((?:[\w.-]{0,20}?[_.-])?(?:ssid|serial(?:[_ -]?(?:no|num|number))?|s/n|"
+    r"mac(?:[_ -]?addr(?:ess)?)?)[\"']?\s*[:=]\s*)"
+    r"(?:\"[^\"\r\n]{1,500}\"|'[^'\r\n]{1,500}'|[^\r\n\"',;&]{1,200})"
 )
 
 
@@ -98,8 +116,10 @@ class RedactionRules:
             example the open project's file name -> ``<project>``).
         emails: Replace e-mail addresses with ``<email>``.
         ips: Replace IPv4 and IPv6 addresses with ``<ip>``.
-        secrets: Replace tokens, ``key=value`` secrets, URL credentials and private
-            keys with ``<redacted>``.
+        secrets: Replace tokens, ``key=value`` secrets, URL credentials, private
+            keys, and values of ``ssid`` / ``serial`` / ``s/n`` / ``mac`` keys with
+            ``<redacted>``.
+        macs: Replace MAC addresses (``aa:bb:cc:dd:ee:ff``) with ``<mac>``.
     """
 
     home_dirs: tuple[str, ...] = ()
@@ -109,6 +129,27 @@ class RedactionRules:
     emails: bool = True
     ips: bool = True
     secrets: bool = True
+    macs: bool = True
+
+
+def _short_windows_path(path: str) -> str:
+    r"""The 8.3 short form of ``path`` on Windows (``C:\Users\DAVIDD~1``), else ''.
+
+    Context:
+        Windows can show a long folder name in its short form, which contains
+        neither the name nor the full path. Standard library only (``ctypes``);
+        does nothing on other systems or if the lookup fails.
+    """
+    if sys.platform != "win32":
+        return ""
+    try:
+        import ctypes
+
+        buffer = ctypes.create_unicode_buffer(1024)
+        size = ctypes.windll.kernel32.GetShortPathNameW(path, buffer, len(buffer))
+    except (OSError, AttributeError, ValueError):
+        return ""
+    return buffer.value if 0 < size < len(buffer) else ""
 
 
 def machine_rules(*, extra_literals: tuple[tuple[str, str], ...] = ()) -> RedactionRules:
@@ -130,7 +171,11 @@ def machine_rules(*, extra_literals: tuple[tuple[str, str], ...] = ()) -> Redact
     hosts: list[str] = []
     # A failed lookup is skipped: a missing name must never block a bug report.
     with contextlib.suppress(RuntimeError, OSError):  # no home folder known
-        homes.append(str(Path.home()))
+        home = str(Path.home())
+        homes.append(home)
+        short = _short_windows_path(home)
+        if short and short.lower() != home.lower():
+            homes.append(short)  # C:\Users\DAVIDD~1 shows up in temp paths and tracebacks
     with contextlib.suppress(OSError, KeyError, ImportError):  # no user entry (containers)
         users.append(getpass.getuser())
     with contextlib.suppress(OSError):
@@ -170,22 +215,40 @@ def _word_re(names: tuple[str, ...]) -> re.Pattern[str] | None:
     if not usable:
         return None
     alternatives = "|".join(re.escape(n) for n in usable)
-    return re.compile(rf"(?<![A-Za-z0-9])(?:{alternatives})(?![A-Za-z0-9])", re.IGNORECASE)
+    # "%5CDavid" (a URL-encoded path) must count as a whole word although the "C" of
+    # the escape touches the name, so an escape sequence also counts as a boundary.
+    return re.compile(
+        rf"(?:(?<![A-Za-z0-9])|(?<=%[0-9A-Fa-f]{{2}}))(?:{alternatives})(?![A-Za-z0-9])",
+        re.IGNORECASE,
+    )
 
 
 def _home_re(dirs: tuple[str, ...]) -> re.Pattern[str] | None:
-    r"""A pattern matching each home folder with any run of ``\`` or ``/`` as separator."""
+    r"""A pattern matching each home folder, also as a URL-encoded path.
+
+    Context:
+        Any run of ``\`` or ``/`` (or their encodings ``%5C`` and ``%2F``) counts as
+        a separator, and each part may be written plain or percent-encoded
+        (``C%3A``, ``David%20Smith``). The match must end at the end of a folder
+        name: a trailing lookahead keeps ``C:\Users\David`` from eating the front
+        of ``C:\Users\Davidson`` or ``C:\Users\DAVIDD~1`` and leaving a fragment.
+        A space is allowed after the folder, since text often continues there.
+    """
+    sep = r"(?:[\\/]|%5C|%2F)"
     forms: list[str] = []
     for home in dirs:
         parts = [p for p in re.split(r"[\\/]+", home.strip()) if p]
         if not parts:  # "/" or "" would match nothing useful and wreck the text
             continue
-        prefix = r"[\\/]+" if home.strip()[:1] in "\\/" else ""
-        forms.append(prefix + r"[\\/]+".join(re.escape(p) for p in parts))
+        prefix = sep + "+" if home.strip()[:1] in "\\/" else ""
+        body = (sep + "+").join(
+            "(?:" + re.escape(p) + "|" + re.escape(quote(p, safe="")) + ")" for p in parts
+        )
+        forms.append(prefix + body)
     if not forms:
         return None
     forms.sort(key=len, reverse=True)
-    return re.compile("|".join(forms), re.IGNORECASE)
+    return re.compile("(?:" + "|".join(forms) + ")(?![A-Za-z0-9_~])", re.IGNORECASE)
 
 
 def _redact_ipv6(match: re.Match[str]) -> str:
@@ -206,7 +269,8 @@ def _redact_secrets(text: str) -> str:
     text = _BEARER_RE.sub(rf"\1{SECRET_PLACEHOLDER}", text)
     for pattern in _TOKEN_RES:
         text = pattern.sub(SECRET_PLACEHOLDER, text)
-    return _KV_SECRET_RE.sub(rf"\1{SECRET_PLACEHOLDER}", text)
+    text = _KV_SECRET_RE.sub(rf"\1{SECRET_PLACEHOLDER}", text)
+    return _ID_KV_RE.sub(rf"\1{SECRET_PLACEHOLDER}", text)
 
 
 def redact(text: str, rules: RedactionRules) -> str:
@@ -227,8 +291,8 @@ def redact(text: str, rules: RedactionRules) -> str:
 
     Algorithm:
         Literals first (they are the most specific), then secrets (so a URL password
-        is not mistaken for an e-mail address), home folders, e-mails, IP addresses,
-        and last user and host names.
+        is not mistaken for an e-mail address), home folders, e-mails, MAC and IP
+        addresses, then host names, and last user names.
 
     Complexity:
         O(len(text)) per rule; all patterns are bounded against backtracking.
@@ -250,13 +314,16 @@ def redact(text: str, rules: RedactionRules) -> str:
         text = home.sub(HOME_PLACEHOLDER, text)
     if rules.emails:
         text = _EMAIL_RE.sub(EMAIL_PLACEHOLDER, text)
+    if rules.macs:
+        text = _MAC_RE.sub(MAC_PLACEHOLDER, text)
     if rules.ips:
         text = _IPV6_RE.sub(_redact_ipv6, text)
         text = _IPV4_RE.sub(IP_PLACEHOLDER, text)
-    user = _word_re(rules.usernames)
-    if user is not None:
-        text = _replace_outside(text, USER_PLACEHOLDER, lambda t: user.sub(USER_PLACEHOLDER, t))
+    # Host names before user names: "DAVID-PC" must become "<host>", not "<user>-PC".
     host = _word_re(rules.hostnames)
     if host is not None:
         text = _replace_outside(text, HOST_PLACEHOLDER, lambda t: host.sub(HOST_PLACEHOLDER, t))
+    user = _word_re(rules.usernames)
+    if user is not None:
+        text = _replace_outside(text, USER_PLACEHOLDER, lambda t: user.sub(USER_PLACEHOLDER, t))
     return text

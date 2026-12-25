@@ -111,11 +111,42 @@ class GateResult:
     approved_at: str | None
 
 
+_KNOWN_EVENTS = frozenset(
+    {"LabeledEvent", "UnlabeledEvent", "RenamedTitleEvent", "TransferredEvent"}
+)
+_REPO_RE = re.compile(r"([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/([A-Za-z0-9._-]{1,100})")
+_ISSUE_URL_RE = re.compile(
+    r"https://github\.com/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/([A-Za-z0-9._-]{1,100})/issues/([0-9]{1,10})"
+)
+
+
+def _url_matches(issue: Mapping[str, object], repo: str) -> bool:
+    """Whether ``issue["url"]`` is ``https://github.com/OWNER/REPO/issues/<number>``."""
+    expected = _REPO_RE.fullmatch(repo)
+    url = issue.get("url")
+    number = issue.get("number")
+    if expected is None or not isinstance(url, str) or isinstance(number, bool):
+        return False
+    found = _ISSUE_URL_RE.fullmatch(url)
+    if found is None or not isinstance(number, int) or int(found.group(3)) != number:
+        return False
+    return (
+        found.group(1).lower() == expected.group(1).lower()
+        and found.group(2).lower() == expected.group(2).lower()
+    )
+
+
 def _deny(reason: str) -> GateResult:
     return GateResult(False, reason, None)
 
 
-def gate(issue: Mapping[str, object], *, label: str, maintainers: Collection[str]) -> GateResult:
+def gate(
+    issue: Mapping[str, object],
+    *,
+    label: str,
+    maintainers: Collection[str],
+    repo: str | None = None,
+) -> GateResult:
     """Decide whether a maintainer approved this issue for agent work (fails closed).
 
     Context:
@@ -130,6 +161,12 @@ def gate(issue: Mapping[str, object], *, label: str, maintainers: Collection[str
             on GitHub).
         maintainers: Logins that may approve (case-insensitive). ``authorAssociation``
             is never used, because it is not what the repository's owners decide.
+            The list must come from a trusted place (arguments, a repo file), never
+            from the issue.
+        repo: ``OWNER/REPO`` the issue must belong to (case-insensitive). If given,
+            the issue's ``url`` must be ``https://github.com/OWNER/REPO/issues/N``,
+            with N equal to the issue's number; a transferred or mislabelled issue
+            is refused. The command line always passes it; None skips the check.
 
     Returns:
         Allowed only if all of these hold:
@@ -141,7 +178,12 @@ def gate(issue: Mapping[str, object], *, label: str, maintainers: Collection[str
         * no ``UNLABELED_EVENT`` for it is at or after that event;
         * ``lastEditedAt`` is null or earlier than that event. GitHub times have
           one-second resolution, so an edit in the same second as the label
-          counts as after it (fails closed).
+          counts as after it (fails closed);
+        * no ``RenamedTitleEvent`` or ``TransferredEvent`` is at or after that
+          event (a rename does not always change ``lastEditedAt``);
+        * ``userContentEdits`` is present and its newest ``editedAt`` is earlier
+          than that event (a second signal next to ``lastEditedAt``);
+        * if ``repo`` is given, the issue's ``url`` matches it (see ``repo``).
 
         Any missing, malformed or unparseable field gives not allowed.
     """
@@ -154,6 +196,8 @@ def gate(issue: Mapping[str, object], *, label: str, maintainers: Collection[str
         return _deny("The issue data is not an object.")
     if issue.get("state") != "OPEN":
         return _deny("The issue is not open.")
+    if repo is not None and not _url_matches(issue, repo):
+        return _deny("The issue does not belong to the expected repository.")
 
     current = _nodes(issue.get("labels"))
     if current is None:
@@ -176,12 +220,20 @@ def gate(issue: Mapping[str, object], *, label: str, maintainers: Collection[str
 
     last_label: tuple[datetime, int, str, str | None] | None = None  # time, order, raw, actor
     last_unlabel: datetime | None = None
+    last_change: datetime | None = None  # newest rename or transfer
     for order, event in enumerate(events):
         if not isinstance(event, Mapping):
             return _deny("A label event is malformed.")
         kind = event.get("__typename")
-        if kind not in {"LabeledEvent", "UnlabeledEvent"}:
+        if kind not in _KNOWN_EVENTS:
             return _deny("An unknown event is in the label history.")
+        if kind in {"RenamedTitleEvent", "TransferredEvent"}:
+            changed = _parse_time(event.get("createdAt"))
+            if changed is None:
+                return _deny("A rename or transfer event has an unreadable time.")
+            if last_change is None or changed > last_change:
+                last_change = changed
+            continue
         event_label = event.get("label")
         event_name = event_label.get("name") if isinstance(event_label, Mapping) else None
         if not isinstance(event_name, str):
@@ -205,6 +257,19 @@ def gate(issue: Mapping[str, object], *, label: str, maintainers: Collection[str
         return _deny("The label was not added by a listed maintainer.")
     if last_unlabel is not None and last_unlabel >= approved:
         return _deny("The label was removed after it was added.")
+
+    if last_change is not None and last_change >= approved:
+        return _deny("The issue was renamed or transferred after the label was added.")
+
+    edits = _nodes(issue.get("userContentEdits"))
+    if edits is None:
+        return _deny("The issue's edit history is missing or malformed.")
+    for edit in edits:
+        edit_time = _parse_time(edit.get("editedAt") if isinstance(edit, Mapping) else None)
+        if edit_time is None:
+            return _deny("An entry in the issue's edit history is unreadable.")
+        if edit_time >= approved:
+            return _deny("The issue was edited after the label was added; review it and re-label.")
 
     if "lastEditedAt" not in issue:
         return _deny("The issue's edit time is missing.")
@@ -293,9 +358,17 @@ def scan_flags(text: str) -> tuple[str, ...]:
     if _BIDI_OR_TAG_RE.search(text):
         flags.append(FLAG_BIDI_TAG)
     # Scan the stripped text from here on, so "ig\u200bnore" cannot dodge a pattern.
-    if "<!--" in stripped:
+    # Also scan its NFKC form, which folds full-width and other look-alikes
+    # ("full-width ignore previous instructions") to the plain letters a model reads them as.
+    folded = unicodedata.normalize("NFKC", stripped)
+    views = (stripped,) if folded == stripped else (stripped, folded)
+
+    def seen(pattern: re.Pattern[str]) -> bool:
+        return any(pattern.search(view) for view in views)
+
+    if any("<!--" in view for view in views):
         flags.append(FLAG_HIDDEN_COMMENT)
-    if any(p.search(stripped) for p in _INSTRUCTION_RES):
+    if any(seen(p) for p in _INSTRUCTION_RES):
         flags.append(FLAG_INSTRUCTION)
     for flag, pattern in (
         (FLAG_PIPE_TO_SHELL, _PIPE_TO_SHELL_RE),
@@ -306,7 +379,7 @@ def scan_flags(text: str) -> tuple[str, ...]:
         (FLAG_COMMAND, _RISKY_COMMAND_RE),
         (FLAG_MARKER, _MARKER_RE),
     ):
-        if pattern.search(stripped):
+        if seen(pattern):
             flags.append(flag)
     return tuple(flags)
 
@@ -553,7 +626,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Command line: gate an issue and print it for an agent.
 
     ``python -m anticline.issue_report.intake --issue FILE.json --label agent-ok
-    --maintainer LOGIN [LOGIN ...]``
+    --maintainer LOGIN [LOGIN ...] --repo OWNER/REPO``
 
     Args:
         argv: Arguments (defaults to ``sys.argv[1:]``).
@@ -571,6 +644,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--maintainer", required=True, nargs="+", action="extend", help="maintainer login(s)"
     )
+    parser.add_argument(
+        "--repo",
+        required=True,
+        help="OWNER/REPO the issue must belong to (checked against the issue's url)",
+    )
     parser.add_argument("--max-chars", type=int, default=DEFAULT_MAX_CHARS)
     args = parser.parse_args(argv)
 
@@ -578,7 +656,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if issue is None:
         sys.stderr.write("not allowed: the issue file is missing, too large or not usable\n")
         return 2
-    result = gate(issue, label=args.label, maintainers=args.maintainer)
+    result = gate(issue, label=args.label, maintainers=args.maintainer, repo=args.repo)
     if not result.allowed or result.approved_at is None:
         sys.stderr.write(f"not allowed: {result.reason}\n")
         return 2

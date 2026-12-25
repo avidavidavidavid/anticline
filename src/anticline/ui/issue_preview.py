@@ -28,6 +28,8 @@ from anticline.issue_report import (
 ISSUE_TARGET = IssueTarget("avidavidavidavid", "anticline")
 
 NOTE = "Opens github.com in your browser. Nothing is sent until you press Submit there."
+# Redaction costs a little on a long text, so the preview waits for a pause in typing.
+REFRESH_DELAY_MS = 250
 _LONG_URL_NOTE = (
     "The address is too long for GitHub, so the oldest log lines (or the end of the "
     "text) are left out of the page that opens."
@@ -77,6 +79,10 @@ class IssuePreviewDialog(QtWidgets.QDialog):
         self._target = target
         self._opener = opener
         self.opened = False
+        self._timer = QtCore.QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(REFRESH_DELAY_MS)
+        self._timer.timeout.connect(self.refresh_now)
 
         layout = QtWidgets.QVBoxLayout(self)
         layout.addWidget(self._caption("Title"))
@@ -111,10 +117,10 @@ class IssuePreviewDialog(QtWidgets.QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
-        self.title_edit.textChanged.connect(self._refresh)
-        self.description.textChanged.connect(self._refresh)
-        self.include_log.toggled.connect(self._refresh)
-        self._refresh()
+        self.title_edit.textChanged.connect(self._schedule_refresh)
+        self.description.textChanged.connect(self._schedule_refresh)
+        self.include_log.toggled.connect(self._schedule_refresh)
+        self.refresh_now()
 
     def _caption(self, text: str) -> QtWidgets.QLabel:
         """A plain-text, wrapped caption label."""
@@ -138,8 +144,13 @@ class IssuePreviewDialog(QtWidgets.QDialog):
         """The github.com address that "Open in browser" opens."""
         return issue_url(self._target, self.draft())
 
-    def _refresh(self) -> None:
-        """Redraw the preview and the "too long" note after any edit."""
+    def _schedule_refresh(self) -> None:
+        """Redraw the preview after a short pause (each edit restarts the wait)."""
+        self._timer.start()
+
+    def refresh_now(self) -> None:
+        """Redraw the preview and the "too long" note immediately."""
+        self._timer.stop()
         draft = self.draft()
         self.preview.setPlainText(draft.preview())
         full = issue_url(self._target, draft, max_chars=1_000_000)

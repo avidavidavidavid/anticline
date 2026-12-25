@@ -66,11 +66,29 @@ def test_preview_is_redacted_and_shows_the_log(qtbot: QtBot) -> None:
 def test_preview_updates_on_edit_and_log_toggle(qtbot: QtBot) -> None:
     dlg = _preview(qtbot, _Opener())
     dlg.description.setPlainText("password=hunter2")
+    qtbot.waitUntil(lambda: "<redacted>" in dlg.preview.toPlainText(), timeout=2000)
     assert "hunter2" not in dlg.preview.toPlainText()
     dlg.include_log.setChecked(False)
-    assert "12:02 error" not in dlg.preview.toPlainText()
+    qtbot.waitUntil(lambda: "12:02 error" not in dlg.preview.toPlainText(), timeout=2000)
     dlg.title_edit.setText("My title")
-    assert "My title" in dlg.preview.toPlainText()
+    qtbot.waitUntil(lambda: "My title" in dlg.preview.toPlainText(), timeout=2000)
+
+
+def test_preview_waits_for_a_pause_in_typing(qtbot: QtBot) -> None:
+    dlg = _preview(qtbot, _Opener())
+    before = dlg.preview.toPlainText()
+    dlg.title_edit.setText("typed quickly")
+    assert dlg.preview.toPlainText() == before  # not redrawn per keystroke
+    dlg.refresh_now()
+    assert "typed quickly" in dlg.preview.toPlainText()
+
+
+def test_open_uses_the_current_text_even_before_the_redraw(qtbot: QtBot) -> None:
+    opener = _Opener()
+    dlg = _preview(qtbot, opener)
+    dlg.title_edit.setText("fresh title")
+    dlg.open_button.click()
+    assert "fresh%20title" in opener.urls[0]
 
 
 def test_open_in_browser_uses_the_opener(qtbot: QtBot) -> None:
@@ -111,6 +129,7 @@ def test_long_log_shows_the_too_long_note(qtbot: QtBot) -> None:
     dlg = _preview(qtbot, _Opener(), report)
     assert dlg.warning.text() != ""
     dlg.include_log.setChecked(False)
+    dlg.refresh_now()
     assert dlg.warning.text() == ""
 
 

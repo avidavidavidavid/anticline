@@ -63,6 +63,7 @@ def strip_invisible(text: str) -> tuple[str, int]:
         O(len(text)); ASCII-only text takes a single regex pass.
     """
     text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = text.replace("\u2028", "\n").replace("\u2029", "\n")  # line/paragraph separators
     if _PLAIN_ASCII_RE.fullmatch(text):
         return text, 0
     kept = [ch for ch in text if not _is_removed(ch)]

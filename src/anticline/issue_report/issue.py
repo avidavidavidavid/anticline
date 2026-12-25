@@ -42,6 +42,7 @@ MAX_ENV_KEY_CHARS = 60
 MAX_ENV_VALUE_CHARS = 300
 MAX_LOG_LINE_CHARS = 400
 MAX_TITLE_CHARS = 100
+DESCRIPTION_CUT_FACTOR = 4  # raw description is cut to this many times the limit before redaction
 DEFAULT_TITLE = "Bug report"
 
 _OWNER_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
@@ -166,12 +167,15 @@ def build_draft(
         and, unless ``include_log`` is false or there are no lines, the log.
     """
     raw_title = report.title if report.title.strip() else _first_line(report.description)
+    # Cut long input before the (linear but not free) redaction: only 100 / 4000
+    # characters are kept anyway. The cut is generous, so a redacted text that shrinks
+    # still fills its limit.
+    raw_title = raw_title[: 10 * MAX_TITLE_CHARS]
     title = clean_title(redact(strip_invisible(raw_title)[0], rules), max_chars=MAX_TITLE_CHARS)
     title = title or DEFAULT_TITLE
 
-    what = escape_html_comments(
-        clean_text(redact(strip_invisible(report.description)[0], rules), max_chars=max_description)
-    )
+    description = strip_invisible(report.description)[0][: DESCRIPTION_CUT_FACTOR * max_description]
+    what = escape_html_comments(clean_text(redact(description, rules), max_chars=max_description))
 
     env_lines = []
     for key, value in report.environment:
