@@ -20,8 +20,18 @@
       "max_nozzle_temp_c": 300.0,
       "clearance": {
         "radius_mm": 57.0, "height_to_rod_mm": 34.0, "dist_to_rod_mm": 33.0,
-        "relief_angle_deg": 6.0, "relief_margin_deg": 0.5, "cone_start_radius_mm": 0.3, "measured": true
-      }
+        "relief_angle_deg": 6.0, "relief_margin_deg": 0.5, "cone_start_radius_mm": 0.75, "measured": true
+      },
+      "shape": [
+        { "name": "silicone_sock", "points_mm": [[-5.0, 6.1, 2.0], [4.7, 6.1, 2.0], [6.9, 3.8, 2.0], [6.9, -5.7, 2.0], [-7.0, -5.7, 2.0], [-7.0, 3.8, 2.0], [-7.0, -5.7, 14.0], [-7.0, 6.1, 14.0], [6.9, -5.7, 14.0], [6.9, 6.1, 14.0]] },
+        { "name": "left_fan_duct", "points_mm": [[-13.5, -28.2, 3.8], [-8.6, -28.2, 3.8], [-13.5, 10.8, 3.8], [-8.6, 9.6, 3.8], [-20.8, -28.2, 11.1], [-20.8, 10.8, 11.1], [-20.8, -28.2, 21.0], [-20.8, 10.8, 21.0], [-8.6, -28.2, 21.0], [-8.6, 10.8, 21.0]] },
+        { "name": "middle_fan_duct", "points_mm": [[8.0, -19.5, 3.5], [17.0, -19.5, 3.5], [17.0, -0.4, 3.5], [8.0, -2.2, 3.5], [8.0, -28.2, 12.9], [17.0, -28.2, 12.9], [8.0, -28.2, 21.0], [8.0, -0.4, 21.0], [17.0, -28.2, 21.0], [17.0, -0.4, 21.0]] },
+        { "name": "right_fan_duct", "points_mm": [[23.7, -28.2, 3.1], [29.9, -28.2, 3.1], [29.9, -14.0, 3.1], [23.7, -14.0, 3.1], [36.9, -28.2, 10.9], [36.9, -14.0, 10.9], [23.7, -28.2, 21.0], [23.7, -14.0, 21.0], [36.9, -28.2, 21.0], [36.9, -14.0, 21.0]] },
+        { "name": "right_side_panel", "points_mm": [[33.0, -14.0, 14.0], [33.0, 3.5, 14.0], [36.9, -14.0, 14.0], [36.9, 3.5, 14.0], [33.0, -14.0, 21.0], [33.0, 3.5, 21.0], [36.9, -14.0, 21.0], [36.9, 3.5, 21.0]] },
+        { "name": "front_bar", "points_mm": [[-15.3, -28.2, 12.9], [-15.3, -14.0, 12.9], [-15.3, -31.5, 23.0], [-15.3, -31.5, 25.0], [-15.3, -14.0, 25.0], [31.2, -28.2, 12.9], [31.2, -14.0, 12.9], [31.2, -31.5, 23.0], [31.2, -31.5, 25.0], [31.2, -14.0, 25.0]] },
+        { "name": "cable_clips", "points_mm": [[-19.0, 10.8, 16.5], [-19.0, 30.0, 16.5], [20.0, 10.8, 16.5], [20.0, 30.0, 16.5], [-19.0, 10.8, 21.0], [-19.0, 30.0, 21.0], [20.0, 10.8, 21.0], [20.0, 30.0, 21.0]] },
+        { "name": "housing", "points_mm": [[-20.8, -28.2, 21.0], [-20.8, 45.5, 21.0], [36.9, -28.2, 21.0], [36.9, 45.5, 21.0], [-20.8, -28.2, 105.0], [-20.8, 45.5, 105.0], [36.9, -28.2, 105.0], [36.9, 45.5, 105.0]] }
+      ]
     }
   ],
   "layer_height": { "min_mm": 0.08, "max_mm": 0.28 },
@@ -36,6 +46,6 @@
   "io": [],
   "post_processor": { "dialect": "bambu_marlin" },
   "extensions": {
-    "anticline_notes": "Values from Bambu Studio v02.09.02.62 P1S profiles (numeric only, THIRD_PARTY.md); research docs/research/p1s-h2d-profiles.md. Height 250 mm per the profile (owner, 2026-12-06). MEASURED by the owner (2026-12-12): relief 6 deg right, 16 left, 7 front, 22 back; the round cone uses the worst (6 deg), so curved layers are limited to about 5.5 deg; heater block 4.2 mm and gantry 34 mm confirmed. cone_start_radius_mm 0.3 is still an assumption. Keep-outs: Bambu's bed_exclude_area (front-left 18 x 28 mm) and the start G-code's load line (Y 1-11, X 18-240, Z 0.2), kept clear by parts (owner, 2026-12-06)."
+    "anticline_notes": "Values from Bambu Studio v02.09.02.62 P1S profiles (numeric only, THIRD_PARTY.md); research docs/research/p1s-h2d-profiles.md. Height 250 mm per the profile (owner, 2026-12-06). MEASURED by the owner (2026-12-12): relief 6 deg right, 16 left, 7 front, 22 back; the round cone uses the worst (6 deg), so curved layers are limited to about 5.5 deg; heater block 4.2 mm and gantry 34 mm confirmed. Nozzle tip flat 1.5 mm across (owner, 2026-12-25), so the cone starts at 0.75 mm. shape: fitted to the owner's photos with a ruler (2026-12-25), about +-1 mm sideways; heights set to agree with the measured relief angles (ADR-0023). Keep-outs: Bambu's bed_exclude_area (front-left 18 x 28 mm) and the start G-code's load line (Y 1-11, X 18-240, Z 0.2), kept clear by parts (owner, 2026-12-06)."
   }
 }
