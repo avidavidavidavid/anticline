@@ -121,6 +121,7 @@ from anticline.toolpath.ir import Toolpath
 from anticline.toolpath.safety import SafetyReport
 from anticline.ui.bug_report import BugReportDialog, open_folder
 from anticline.ui.confetti import animations_enabled
+from anticline.ui.head_look import head_look
 from anticline.ui.layer_slider import LayerSlider
 from anticline.ui.panel import (
     SHADOW_MARGIN,
@@ -1955,11 +1956,13 @@ class MainWindow(QtWidgets.QMainWindow):
     def _show_toolhead_for(self, machine: MachineConfig) -> None:
         """Give the viewport ``machine``'s head graphic and clearance cone.
 
-        The CAD model is the A1 mini's head; other machines are drawn from the head
-        parts in their config, or as a flat stand-in (``toolhead.head_meshes``).
+        The realistic head if there is one (``head_look``). Otherwise the CAD model for
+        the A1 mini, and the head parts in the config, or a flat stand-in, for other
+        machines (``toolhead.head_meshes``).
         """
         self.viewport.set_toolhead(
-            head_meshes(machine, self._toolhead_model), clearance_cone_mesh(machine)
+            head_look(machine) or head_meshes(machine, self._toolhead_model),
+            clearance_cone_mesh(machine),
         )
 
     def _plate_changed(self, index: int) -> None:

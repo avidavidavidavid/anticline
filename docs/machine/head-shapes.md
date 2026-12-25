@@ -2,7 +2,11 @@
 
 **Status:** fitted 2026-12-25 to the owner's photos. Good to about 1 mm. The numbers are in `shape` in [`bambu_p1s.json`](../../src/anticline/machine/builtin/machine_configs/bambu_p1s.json) and [`bambu_h2d.json`](../../src/anticline/machine/builtin/machine_configs/bambu_h2d.json); the decision is [ADR-0023](../adr/0023-measured-head-shapes.md).
 
-![The two heads as Anticline draws them; orange marks the part that comes closest to a print](../images/print-head-models.jpg)
+![The parts the collision check tests; orange marks the part that comes closest to a print](../images/print-head-models.jpg)
+
+Preview draws a detailed model instead, fitted to the same photos ([ADR-0024](../adr/0024-realistic-head-models-in-preview.md)). It is a picture only. Never read a clearance off it.
+
+![The models Preview draws: P1S above, H2D below](../images/print-heads-realistic.jpg)
 
 ## How they were measured
 1. Photos of each head from the front, both sides and below, some with a steel ruler against it.
@@ -39,3 +43,21 @@
 - **The right nozzle doesn't move. The left one does:** about 5 mm above the right one when idle, 5 mm below it when printing. With the left nozzle printing, the shrouds and the other nozzle are therefore 5 mm higher above the part, which makes it the better nozzle for curved layers. The shape above is not valid for it.
 - **The wiper arm** is only 1 to 2 mm above the tip, 15 to 36 mm behind the idle nozzle. This is the least certain number here and the one that limits curved layers most, so the relief angle stays unset and the H2D prints flat layers only until it is measured.
 - The profile is **slice and preview only**: there is no tested start and end G-code for the H2D yet, so export is refused.
+
+## Room in each direction
+The steepest flat, tilted layer that clears the parts above, by the side it rises towards. These are estimates from the photos and **the slicer doesn't use them yet**: it has one slope limit all the way round. The plan to use them, and a print that tests them, is [ADR-0025](../adr/0025-slope-limit-by-direction.md).
+
+| Rises towards | P1S | H2D, right nozzle |
+|---|---|---|
+| Front | 6.3° | 25.6° |
+| Front right | 4.3° | 15.2° |
+| Right | 5.9° | 17.9° |
+| Back right | 14.7° | 9.3° |
+| Back | 18.2° | 2.8° |
+| Back left | 12.5° | 1.7° |
+| Left | 15.7° | 2.2° |
+| Front left | 7.3° | 6.2° |
+
+## Changing a model
+- **What is checked:** `shape` in the machine config.
+- **What is drawn:** `uv run python tools/head_models/build.py` rebuilds the meshes in `src/anticline/ui/assets/heads/`. Add `--step DIR` to get STEP files as well. The drawn head may not leave less room than the checked parts; `tests/ui/test_head_look.py` compares them.
