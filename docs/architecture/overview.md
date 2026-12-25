@@ -57,7 +57,7 @@ flowchart TD
 - **Preview:** draw-range scrubbing exists. Missing: playback/toolhead animation, time scrubbing, colour by speed and legends. Layer-field visualisation (iso-surface preview, thickness heatmap on the part) is Phase 4.
 - **Slicing:** grid and tree supports exist for flat series (bed-only, interface stubbed, ADR-0015/0017); thin-wall and non-planar supports, partial anchors, discontinuous start, sharp discontinuities and volumetric/conical fields are not built.
 - **Roles and UX:** the keep-out role is a stub in the UI; per-object setting overrides and the modifier boundary wall are open.
-- **Printers:** P1S non-planar export is blocked on toolhead measurements; H2D and other profiles are planned.
+- **Printers:** The H2D profile is slice and preview only (no start and end G-code yet, clearance not measured); other profiles are planned.
 - **Print quality:** the S22 items are tracked in [print-quality.md](../test-prints/print-quality.md).
 
 ## Dependency rules
