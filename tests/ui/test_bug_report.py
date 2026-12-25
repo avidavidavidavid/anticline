@@ -136,3 +136,14 @@ def test_logo_right_click_does_not_emit(
     mark = win.top_bar.mark
     with qtbot.assertNotEmitted(mark.clicked):
         QtTest.QTest.mouseClick(mark, QtCore.Qt.MouseButton.RightButton)
+
+
+def test_project_name_literals_hide_the_project(
+    win: window_module.MainWindow, tmp_path: Path
+) -> None:
+    assert win._project_name_literals() == ()
+    win._project_path = tmp_path / "birthday-gift.apr"
+    literals = dict(win._project_name_literals())
+    assert literals == {"birthday-gift.apr": "<project>", "birthday-gift": "<project>"}
+    win._project_path = tmp_path / "ab.apr"
+    assert "ab" not in dict(win._project_name_literals())

@@ -1,0 +1,27 @@
+query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    issue(number: $number) {
+      number title body state lastEditedAt url
+      userContentEdits(first: 1) { nodes { editedAt } }
+      author { login }
+      labels(first: 50) {
+        pageInfo { hasNextPage }
+        nodes { name }
+      }
+      timelineItems(first: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT, RENAMED_TITLE_EVENT, TRANSFERRED_EVENT]) {
+        pageInfo { hasNextPage }
+        nodes {
+          __typename
+          ... on LabeledEvent { createdAt actor { login } label { name } }
+          ... on UnlabeledEvent { createdAt actor { login } label { name } }
+          ... on RenamedTitleEvent { createdAt }
+          ... on TransferredEvent { createdAt }
+        }
+      }
+      comments(first: 100) {
+        pageInfo { hasNextPage }
+        nodes { author { login } body createdAt lastEditedAt }
+      }
+    }
+  }
+}

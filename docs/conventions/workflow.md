@@ -36,6 +36,7 @@ How AI agents are used, and their rules: [agents.md](agents.md).
 ## Releases (maintainer)
 1. Bump `version` in `pyproject.toml` and `__version__` in `src/anticline/__init__.py` (and `uv lock`), merge to `main`.
 2. Tag it `v<version>` (for example `v0.1.0b2`) and push the tag. The **Release (Windows)** workflow builds the app, the installer, the zip and SHA-256 files, and attaches them to a draft release; it refuses a tag that doesn't match the project version.
+   Workflows run on tags and manual dispatch only: none triggers on `issues`, `issue_comment` or `pull_request_target` with secrets or a write token (ADR-0022, [security](security.md)).
 3. Check the draft on GitHub, write the notes, and publish it.
 4. Locally, `ISCC.exe /DAppVersion=<version> packaging\anticline.iss` builds the same installer after the PyInstaller step (see the script's header).
 

@@ -30,7 +30,7 @@ Anticline is a slicer for FDM 3D printers whose layers don't have to be flat: th
 - **Process → Adhesion → Brim type:** outer brim or mouse ears.
 
 ## When something goes wrong
-- Click the logo (top left) or press **Ctrl+Shift+B** to **Report a bug**: it saves your description, the app version and the recent log as a text file in your user folder. Attach that file to a new issue at https://github.com/avidavidavidavid/anticline/issues (look through it first; it contains your file names and settings).
+- Click the logo (top left) or press **Ctrl+Shift+B** to **Report a bug**: it saves your description, the app version and the recent log as a text file in your user folder. To report it, press **Save and open GitHub issue…** instead: you get a preview of the issue (with your user name, computer name, addresses and project name removed) that you can edit, and then your browser opens a pre-filled GitHub page; nothing is sent until you press Submit there. You can also attach the saved file to a new issue at https://github.com/avidavidavidavid/anticline/issues (look through it first; it contains your file names and settings).
 - Logs are in `%LOCALAPPDATA%\Anticline\logs`. Your settings and presets are in `%APPDATA%\Anticline`.
 
 ## Known limits of this build

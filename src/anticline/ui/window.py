@@ -38,6 +38,7 @@ from anticline.io.project_codec import (
 )
 from anticline.io.project_file import PROJECT_SUFFIX, ProjectFileError, SettingsDoc
 from anticline.io.step_mesh import TriMesh
+from anticline.issue_report import machine_rules
 from anticline.machine.config import MachineConfig
 from anticline.machine.configfile import entry_for, machine_for
 from anticline.model.anchors import (
@@ -1828,6 +1829,7 @@ class MainWindow(QtWidgets.QMainWindow):
             user_data_dir() / REPORT_FOLDER,
             ring.lines if ring is not None else list,
             self._bug_context(),
+            rules=machine_rules(extra_literals=self._project_name_literals()),
         )
         if dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted or dialog.saved_path is None:
             return
@@ -1838,6 +1840,21 @@ class MainWindow(QtWidgets.QMainWindow):
             f"Saved as {dialog.saved_path.name} in\n{dialog.saved_path.parent}\n\nOpen the folder?",
         ):
             open_folder(dialog.saved_path.parent)
+
+    def _project_name_literals(self) -> tuple[tuple[str, str], ...]:
+        """The open project's file name and stem, each to be shown as ``<project>``.
+
+        Context:
+            A project name can be private ("Dad's surprise gift"), so a GitHub issue
+            never carries it. Stems under 3 characters are skipped: replacing "a"
+            everywhere would wreck the text and protect nothing.
+        """
+        if self._project_path is None:
+            return ()
+        literals = [(self._project_path.name, "<project>")]
+        if len(self._project_path.stem) >= 3:
+            literals.append((self._project_path.stem, "<project>"))
+        return tuple(literals)
 
     def _bug_context(self) -> dict[str, str]:
         """App state for a bug report: GPU, machine, project, plate, slice, selection."""
