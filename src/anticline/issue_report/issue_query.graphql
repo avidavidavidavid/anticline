@@ -4,7 +4,10 @@ query($owner: String!, $repo: String!, $number: Int!) {
       number title body state lastEditedAt url
       userContentEdits(first: 1) { nodes { editedAt } }
       author { login }
-      labels(first: 50) { nodes { name } }
+      labels(first: 50) {
+        pageInfo { hasNextPage }
+        nodes { name }
+      }
       timelineItems(first: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT, RENAMED_TITLE_EVENT, TRANSFERRED_EVENT]) {
         pageInfo { hasNextPage }
         nodes {

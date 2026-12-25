@@ -27,6 +27,8 @@ _REMOVED_CATEGORIES = frozenset({"Cf", "Co", "Cs", "Cc"})
 # are listed by range. Supplementary ones can hide data in an emoji.
 _VARIATION_SELECTORS = frozenset(list(range(0xFE00, 0xFE10)) + list(range(0xE0100, 0xE01F0)))
 
+_TAG_BLOCK = (0xE0000, 0xE007F)  # Unicode tags: can spell a hidden ASCII message
+
 # Fast path: printable ASCII plus newline and tab needs no per-character work.
 _PLAIN_ASCII_RE = re.compile(r"[\x20-\x7e\n\t]*")
 _BACKTICK_RUN_RE = re.compile(r"`{3,}")
@@ -38,7 +40,14 @@ def _is_removed(ch: str) -> bool:
     """Whether ``ch`` is an invisible or control character that must go."""
     if ch in "\n\t":
         return False
-    return unicodedata.category(ch) in _REMOVED_CATEGORIES or ord(ch) in _VARIATION_SELECTORS
+    code = ord(ch)
+    # The whole tag block goes whatever the running Python's Unicode data calls its
+    # unassigned slots (category Cn): they must not survive to be assigned later.
+    # Other unassigned code points stay: removing them would also delete characters
+    # assigned in newer Unicode versions than this Python knows.
+    if _TAG_BLOCK[0] <= code <= _TAG_BLOCK[1]:
+        return True
+    return unicodedata.category(ch) in _REMOVED_CATEGORIES or code in _VARIATION_SELECTORS
 
 
 def strip_invisible(text: str) -> tuple[str, int]:

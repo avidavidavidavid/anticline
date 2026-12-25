@@ -79,7 +79,10 @@ query($owner: String!, $repo: String!, $number: Int!) {
       number title body state lastEditedAt url
       userContentEdits(first: 1) { nodes { editedAt } }
       author { login }
-      labels(first: 50) { nodes { name } }
+      labels(first: 50) {
+        pageInfo { hasNextPage }
+        nodes { name }
+      }
       timelineItems(first: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT, RENAMED_TITLE_EVENT, TRANSFERRED_EVENT]) {
         pageInfo { hasNextPage }
         nodes {
@@ -107,7 +110,7 @@ python -m anticline.issue_report.intake --issue issue.json --label agent-ok --ma
 
 ## Gate rules, exactly
 Allowed only if all hold; any missing or malformed field is a no:
-- the issue is `OPEN`, and the label is among its current labels;
+- the issue is `OPEN`, the label is among its current labels, and the label list is complete (`labels.pageInfo.hasNextPage` is false; true or missing is a no);
 - the label history is complete (`hasNextPage` is false) and the **most recent** `LABELED_EVENT` for the label was made by a listed maintainer (login match, case-insensitive; `authorAssociation` is never used);
 - no `UNLABELED_EVENT` for the label is at or after it;
 - `lastEditedAt` is null or earlier than the label event (the same second counts as after), and so is the newest `userContentEdits` entry (a second signal; missing or unreadable is a no);

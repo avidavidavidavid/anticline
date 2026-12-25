@@ -140,7 +140,7 @@ def _deny(reason: str) -> GateResult:
     return GateResult(False, reason, None)
 
 
-def gate(
+def _gate(
     issue: Mapping[str, object],
     *,
     label: str,
@@ -202,6 +202,8 @@ def gate(
     current = _nodes(issue.get("labels"))
     if current is None:
         return _deny("The issue's labels are missing or malformed.")
+    if _has_next_page(issue.get("labels")) is not False:  # true, or missing: list incomplete
+        return _deny("The issue's label list is incomplete or its page info is missing.")
     names = set()
     for node in current:
         name = node.get("name") if isinstance(node, Mapping) else None
@@ -225,7 +227,7 @@ def gate(
         if not isinstance(event, Mapping):
             return _deny("A label event is malformed.")
         kind = event.get("__typename")
-        if kind not in _KNOWN_EVENTS:
+        if not isinstance(kind, str) or kind not in _KNOWN_EVENTS:
             return _deny("An unknown event is in the label history.")
         if kind in {"RenamedTitleEvent", "TransferredEvent"}:
             changed = _parse_time(event.get("createdAt"))
@@ -283,6 +285,35 @@ def gate(
     return GateResult(
         True, "A listed maintainer approved the issue and it is unchanged.", approved_raw
     )
+
+
+def gate(
+    issue: Mapping[str, object],
+    *,
+    label: str,
+    maintainers: Collection[str],
+    repo: str | None = None,
+) -> GateResult:
+    """Decide whether a maintainer approved this issue for agent work (fails closed).
+
+    Context:
+        The decision is made by ``_gate`` (rules below). This wrapper makes sure a
+        field of an unexpected type can never raise: whatever goes wrong inside is
+        a denial, because the input is untrusted JSON.
+
+    Args:
+        issue: The GraphQL ``issue`` node (untrusted JSON).
+        label: The approval label, for example ``agent-ok`` (case-insensitive).
+        maintainers: Logins that may approve (case-insensitive), from a trusted place.
+        repo: ``OWNER/REPO`` the issue must belong to; None skips that check.
+
+    Returns:
+        The decision; see ``_gate`` for the exact conditions (ADR-0022, Interface).
+    """
+    try:
+        return _gate(issue, label=label, maintainers=maintainers, repo=repo)
+    except (TypeError, ValueError, AttributeError, KeyError, IndexError, RecursionError):
+        return _deny("The issue data has an unexpected shape.")
 
 
 # --- heuristic flags ----------------------------------------------------------
@@ -656,19 +687,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     if issue is None:
         sys.stderr.write("not allowed: the issue file is missing, too large or not usable\n")
         return 2
-    result = gate(issue, label=args.label, maintainers=args.maintainer, repo=args.repo)
-    if not result.allowed or result.approved_at is None:
-        sys.stderr.write(f"not allowed: {result.reason}\n")
-        return 2
     try:
+        result = gate(issue, label=args.label, maintainers=args.maintainer, repo=args.repo)
+        if not result.allowed or result.approved_at is None:
+            sys.stderr.write(f"not allowed: {result.reason}\n")
+            return 2
         text = render_for_agent(
             issue,
             maintainers=args.maintainer,
             approved_at=result.approved_at,
             max_chars=args.max_chars,
         )
-    except ValueError as exc:
+    except ValueError as exc:  # our own refusals: fixed text, no issue content
         sys.stderr.write(f"not allowed: {exc}\n")
+        return 2
+    except Exception as exc:  # process boundary: never a traceback for bad input
+        # Only the exception class name is printed: its message could carry issue text.
+        sys.stderr.write(f"not allowed: unexpected error ({type(exc).__name__})\n")
         return 2
     sys.stdout.write(text + "\n")
     return 0

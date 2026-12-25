@@ -93,7 +93,8 @@ def redact(text: str, rules: RedactionRules) -> str
 # sanitize.py
 def strip_invisible(text: str) -> tuple[str, int]
     # removes Cc except "\n" and "\t", all Cf (zero-width, bidi, tags, soft hyphen), Co, Cs,
-    # and variation selectors U+FE00-FE0F, U+E0100-E01EF; "\r\n", "\r", U+2028 and U+2029 become "\n".
+    # the whole tag block U+E0000-E007F (even its unassigned code points), and variation selectors
+    # U+FE00-FE0F, U+E0100-E01EF; "\r\n", "\r", U+2028 and U+2029 become "\n".
     # Returns (text, number of characters removed, not counting line-ending normalisation).
 def clean_text(text: str, *, max_chars: int) -> str
     # strip_invisible, then NFC; longer than max_chars -> cut and end with "\n… (cut)"; result <= max_chars + 8
@@ -150,7 +151,9 @@ def gate(issue: Mapping[str, Any], *, label: str, maintainers: Collection[str],
     # allowed only if: the issue is OPEN; `label` is among its current labels; the most recent
     # LABELED_EVENT for `label` has an actor whose login is in maintainers (case-insensitive) and
     # no UNLABELED_EVENT for it comes at or after it; and lastEditedAt is null or earlier than
-    # that event. timelineItems.pageInfo.hasNextPage true -> not allowed. Also required:
+    # that event. timelineItems.pageInfo.hasNextPage true -> not allowed;
+    # labels.pageInfo.hasNextPage true or missing -> not allowed. A field of an unexpected type is a
+    # denial, never an exception, and `main` turns any unexpected exception into exit 2. Also required:
     # * no RenamedTitleEvent or TransferredEvent at or after that event (a rename may not change lastEditedAt);
     # * userContentEdits.nodes present, and every editedAt earlier than that event (second signal);
     # * if `repo` ("OWNER/REPO") is given, issue["url"] is https://github.com/OWNER/REPO/issues/N with
