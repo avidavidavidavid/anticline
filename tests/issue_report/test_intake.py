@@ -962,3 +962,12 @@ class TestMain:
         before = copy.deepcopy(issue)
         main(argv(write(tmp_path, issue)))
         assert issue == before
+
+
+def test_full_width_links_are_defanged_like_ascii_ones() -> None:
+    # Security re-review (2026-12-24): NFKC folding before defanging, so a
+    # full-width "https://evil.example/x" can't reach an agent as a live link.
+    body = "see \uff48\uff54\uff54\uff50\uff53://evil.example/x.sh now"
+    out = render(make_issue(body=body))
+    assert "hxxps://evil[.]example/x.sh" in out
+    assert "\uff48\uff54\uff54\uff50\uff53" not in out

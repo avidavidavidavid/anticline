@@ -471,12 +471,14 @@ def _show_hidden_comments(text: str) -> str:
 def _neutralize(text: str, *, max_chars: int = _PIECE_CAP) -> str:
     """Make untrusted text safe to show an agent (see ``render_for_agent``).
 
-    Order: cut; invisible characters out; hidden comments made visible; leftover
-    comment delimiters escaped; marker-like text broken; links defanged; "@" replaced.
+    Order: cut; invisible characters out; NFKC folding (so full-width or other
+    compatibility look-alikes such as full-width "https://" are defanged like their ASCII
+    forms); hidden comments made visible; leftover comment delimiters escaped;
+    marker-like text broken; links defanged; "@" replaced.
     """
     if len(text) > max_chars:
         text = text[:max_chars] + CUT_MARKER
-    text = unicodedata.normalize("NFC", strip_invisible(text)[0])
+    text = unicodedata.normalize("NFKC", strip_invisible(text)[0])
     text = _show_hidden_comments(text)
     text = text.replace("<!--", "&lt;!--").replace("-->", "--&gt;")
     text = _MARKER_RE.sub(lambda m: f"{m.group(1)}-UNTRUSTED", text)
@@ -698,8 +700,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             approved_at=result.approved_at,
             max_chars=args.max_chars,
         )
-    except ValueError as exc:  # our own refusals: fixed text, no issue content
-        sys.stderr.write(f"not allowed: {exc}\n")
+    except ValueError as exc:  # our own refusals
+        # A fixed line per exception class, never str(exc): today the messages are
+        # the module's own, but printing them would let a future one echo issue text.
+        sys.stderr.write(f"not allowed: the issue data was refused ({type(exc).__name__})\n")
         return 2
     except Exception as exc:  # process boundary: never a traceback for bad input
         # Only the exception class name is printed: its message could carry issue text.
