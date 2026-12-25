@@ -14,10 +14,16 @@ The owner asked for both heads to be modelled for clearance and shown when slici
 ## Decision
 1. **A toolhead may have a shape:** `ExtruderToolhead.shape`, a list of named convex solids (`HeadPart`), each given by its corner points relative to the nozzle tip. It is optional; no schema version change.
 2. **The cone stays the limit.** The slope limit and the cone check are unchanged. The shape is tested *as well*, so it can only add refusals. It never relaxes the cone, however generous the measured shape looks.
-3. **The check:** each part becomes upright boxes at or below its underside, in 1 mm steps (`machine.headshape`). A box hits if anything printed on an earlier layer under it is higher than its underside. Boxes that lie wholly above the cone are skipped, because the cone check already covers them. On the P1S that leaves one part, the right fan duct.
-4. **Preview draws what is checked:** the same parts, plus the nozzle. The A1 mini keeps its CAD model, which stays graphics only.
+3. **The check:** each part becomes upright boxes at or below its underside, in 1 mm steps (`machine.headshape`). A box hits if anything printed on an earlier layer under it is higher than its underside. Boxes that lie wholly above the cone are skipped, because the cone check already covers them. On the P1S that leaves one part, the right fan duct. A head gets at most 256 boxes in all, so a hostile config file can't make the check take hours.
+4. **Preview draws what is checked:** the same parts, plus the nozzle. A user's copy of a built-in printer that has no shape of its own uses the built-in's, for the check and the drawing alike (`configfile.head_shape`). The A1 mini keeps its CAD model, which stays graphics only.
 5. **The nozzle is not a part.** The cone starts at its tip. A part there would "hit" every layer that rises beside it.
 6. **A shape doesn't count as measured clearance.** `Clearance.measured` still decides whether curved prints may be exported. Photo fits are good to about 1 mm, which is not enough to set a relief angle.
+
+## Checked (2026-12-25)
+Sloped slabs on the P1S, uphill in six directions, with the cone alone and with the shape added:
+- 60 mm long, 4.6° to 5.4° towards the front right: the cone accepts them, the shape refuses them (the right fan duct would hit).
+- The other five directions, 3.5° in any direction, and 25 mm parts at 5.4° in any direction: accepted by both.
+- The added check costs a few percent of the collision check's time.
 
 ## Alternatives considered
 - **Replace the cone with the shape.** It would allow steeper layers to the P1S's left and back, but rests on photo measurements, and a layer that slopes one way on one side of a part usually slopes the other way on the other side. A directional limit needs caliper-grade numbers first.
@@ -29,5 +35,5 @@ The owner asked for both heads to be modelled for clearance and shown when slici
 - A P1S print with a long slope that rises towards the front right can now be refused where it was accepted before. That is the point.
 - The check compares with *earlier* layers. Within one layer the slope limit still stands in, so a hit can be up to one layer height deeper than reported.
 - A shape belongs to one head state. The H2D's is for the right nozzle printing; the left one needs its own.
-- Shape points come from config files, which are untrusted: their number and size are bounded, and a flat part is refused on load.
+- Shape points come from config files, which are untrusted: their size is bounded, there can be 2,048 per file, and a flat part is refused on load.
 - Revisit when someone measures relief angles all the way round a head, for a directional slope limit.

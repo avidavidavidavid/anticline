@@ -36,6 +36,7 @@ from anticline.machine.config import (
     MACHINE_CONFIG_SCHEMA_VERSION,
     SYSTEM_CONFIG_SCHEMA_VERSION,
     FileExportConnection,
+    HeadPart,
     MachineConfig,
     MachineEntry,
     SystemConfig,
@@ -46,6 +47,10 @@ log = logging.getLogger(__name__)
 
 MAX_CONFIG_BYTES: Final = 1 << 20
 """Largest config file accepted (1 MiB)."""
+
+MAX_SHAPE_POINTS: Final = 2048
+"""Most head-shape points in one machine config, over all toolheads: one full head (32
+parts of 64 points). Each part's solid is worked out on load, so this bounds start-up."""
 
 MAX_USER_CONFIGS: Final = 256
 """Most user machine-config files read from one folder."""
@@ -141,6 +146,13 @@ def validate_machine_config(cfg: MachineConfig, *, source: str = "<memory>") -> 
                 f"{axis.name} travel {lo}..{hi} mm",
             )
     _unique([t.name for t in cfg.toolheads], "$.toolheads", source)
+    shape_points = sum(len(part.points_mm) for head in cfg.toolheads for part in head.shape)
+    if shape_points > MAX_SHAPE_POINTS:
+        raise ConfigFileError(
+            source,
+            f"$.toolheads: the head shapes have {shape_points} points together, "
+            f"more than the {MAX_SHAPE_POINTS} allowed",
+        )
     for i, head in enumerate(cfg.toolheads):
         _unique([part.name for part in head.shape], f"$.toolheads[{i}].shape", source)
         for j, part in enumerate(head.shape):
@@ -249,6 +261,29 @@ class MachineLibrary:
     configs: Mapping[str, MachineConfig]
     sources: Mapping[str, str]
     errors: tuple[ConfigFileError, ...]
+
+
+def head_shape(machine: MachineConfig) -> tuple[HeadPart, ...]:
+    """The measured parts of the active toolhead's shape, for the check and for Preview.
+
+    Context:
+        ADR-0023. A copy of a built-in printer that the user made before that printer
+        had a shape has none itself, but it describes the same head. It gets the
+        built-in's, here in one place, so that what Preview draws is always what the
+        collision check tests.
+
+    Args:
+        machine: The active machine.
+
+    Returns:
+        The toolhead's own parts; without any, those of the built-in named by
+        ``based_on``; empty if that has none either.
+    """
+    own = machine.toolheads[0].shape
+    if own or machine.based_on is None:
+        return own
+    base = builtin_machine_configs().get(machine.based_on)
+    return () if base is None else base.toolheads[0].shape
 
 
 def _list_user_configs(folder: Path, errors: list[ConfigFileError]) -> list[Path]:

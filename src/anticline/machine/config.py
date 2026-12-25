@@ -41,11 +41,11 @@ MACHINE_CONFIG_SCHEMA_VERSION: Final = 1
 SYSTEM_CONFIG_SCHEMA_VERSION: Final = 1
 """Current system-config format version."""
 
-type Id = Annotated[str, msgspec.Meta(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+type Id = Annotated[str, msgspec.Meta(pattern=r"^[a-z][a-z0-9_]{0,63}\Z")]
 """Stable snake_case identifier used for cross-references between files."""
 
 type DisplayName = Annotated[
-    str, msgspec.Meta(min_length=1, max_length=120, pattern=r"^[^\x00-\x1f\x7f]+$")
+    str, msgspec.Meta(min_length=1, max_length=120, pattern=r"^[^\x00-\x1f\x7f]+\Z")
 ]
 """A name shown to the user and written into G-code comments: no control characters,
 so a newline can't start a G-code line (security audit F1, SEC-026)."""
@@ -196,7 +196,7 @@ class ExtruderToolhead(
             in addition to the clearance cone; it never relaxes the cone.
     """
 
-    name: Annotated[str, msgspec.Meta(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,15}$")]
+    name: Annotated[str, msgspec.Meta(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,15}\Z")]
     nozzle_diameter_mm: Annotated[float, msgspec.Meta(gt=0.0, le=5.0)]
     nozzle_height_mm: NonNegativeMm
     max_nozzle_temp_c: TemperatureC

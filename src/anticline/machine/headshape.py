@@ -21,6 +21,7 @@ Frames and units:
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -36,9 +37,12 @@ from anticline.machine.clearance import ClearanceCone
 from anticline.machine.config import HeadPart
 
 BAND_MM: Final = 1.0
-"""Height of one step when a slanted underside is replaced by upright boxes, mm."""
-MAX_BANDS: Final = 64
-"""Most boxes per part; taller slants get higher steps (a config file is untrusted)."""
+"""Most height of one step when a slanted underside is replaced by upright boxes, mm."""
+MAX_BOXES: Final = 256
+"""Most boxes per head, shared equally by its parts; a part that would need more gets
+higher steps. Each box costs the collision check a pass over the height map, and a
+config file is untrusted: without a limit for the whole head, one could make every
+slice take hours."""
 MIN_VOLUME_MM3: Final = 1e-3
 """A part with less volume than this is flat, not a solid."""
 
@@ -150,31 +154,32 @@ def head_boxes(shape: Sequence[HeadPart]) -> tuple[HeadBox, ...]:
         HeadShapeError: If a part isn't a solid.
 
     Algorithm:
-        For each part, height bands of ``BAND_MM`` from its lowest point up. Everything
-        the part has at or below a band's top is inside that band's XY bounding box,
-        so a box with that outline and the *band's bottom* as its underside is never
+        For each part, equal height bands of at most ``BAND_MM`` from its lowest point
+        up. Everything the part has at or below a band's top is inside that band's XY
+        bounding box, so a box with that outline and the *band's bottom* as its underside is never
         higher than the part there. It stops when the outline is the part's whole
-        footprint: higher bands add nothing.
+        footprint: higher bands add nothing. Bands get higher than ``BAND_MM`` where a
+        part would otherwise use more than its share of ``MAX_BOXES``.
 
     Invariants:
         Conservative: for each point of a part's underside at (x, y, z), some box
         covers (x, y) with ``bottom_mm <= z``.
     """
     boxes: list[HeadBox] = []
+    share = max(MAX_BOXES // max(len(shape), 1), 1)
     for part in shape:
         points, hull = _hull(part)
         triangles = np.asarray(hull.simplices, dtype=np.intp)
         edges = np.vstack([triangles[:, [0, 1]], triangles[:, [1, 2]], triangles[:, [2, 0]]])
         low, high = float(points[:, 2].min()), float(points[:, 2].max())
-        band = max(BAND_MM, (high - low) / MAX_BANDS)
+        bands = min(math.ceil((high - low) / BAND_MM), share)
+        levels = np.linspace(low, high, bands + 1).tolist()
         whole = _outline_below(points, edges, high)
-        bottom = low
-        while bottom < high:
-            outline = _outline_below(points, edges, min(bottom + band, high))
+        for bottom, top in itertools.pairwise(levels):
+            outline = _outline_below(points, edges, top)
             boxes.append(HeadBox(part.name, *outline, bottom))
             if np.allclose(outline, whole, rtol=0.0, atol=1e-6):
                 break
-            bottom += band
     return tuple(boxes)
 
 

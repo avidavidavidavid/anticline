@@ -28,8 +28,8 @@ from numpy.typing import NDArray
 from anticline.io.importer import ImportResult, ModelImportError, import_file
 from anticline.io.step_mesh import TriMesh
 from anticline.machine.clearance import ClearanceCone, ClearanceError
-from anticline.machine.config import ExtruderToolhead, MachineConfig
-from anticline.machine.configfile import builtin_machine_configs
+from anticline.machine.config import MachineConfig
+from anticline.machine.configfile import head_shape
 from anticline.machine.headshape import part_mesh
 from anticline.ui.startup import DEV_MODELS_DIR
 
@@ -133,8 +133,8 @@ def placeholder_head(machine: MachineConfig) -> list[TriMesh]:
     ]
 
 
-def shaped_head(toolhead: ExtruderToolhead) -> list[TriMesh]:
-    """The head parts of a toolhead's config as meshes, plus its nozzle; tip at the origin.
+def shaped_head(machine: MachineConfig) -> list[TriMesh]:
+    """The machine's measured head parts as meshes, plus its nozzle; tip at the origin.
 
     Context:
         ADR-0023. What is drawn is exactly what the collision check tests, except the
@@ -144,13 +144,15 @@ def shaped_head(toolhead: ExtruderToolhead) -> list[TriMesh]:
     Returns:
         The nozzle first, then the parts in config order; empty without parts.
     """
-    if not toolhead.shape:
+    shape = head_shape(machine)
+    if not shape:
         return []
+    toolhead = machine.toolheads[0]
     start = toolhead.clearance.cone_start_radius_mm
     radius = toolhead.nozzle_diameter_mm / 2.0 if start is None else start
     height = max(toolhead.nozzle_height_mm, PLACEHOLDER_THICKNESS_MM)
     nozzle = _disc(radius, 0.0, height, top_radius=radius + NOZZLE_FLANK * height)
-    return [nozzle, *(TriMesh(*part_mesh(part)) for part in toolhead.shape)]
+    return [nozzle, *(TriMesh(*part_mesh(part)) for part in shape)]
 
 
 def head_meshes(machine: MachineConfig, model: Sequence[TriMesh]) -> list[TriMesh]:
@@ -163,11 +165,7 @@ def head_meshes(machine: MachineConfig, model: Sequence[TriMesh]) -> list[TriMes
     """
     if (machine.based_on or machine.id) in HEAD_MODEL_MACHINES:
         return list(model)
-    toolhead = machine.toolheads[0]
-    if not toolhead.shape and machine.based_on is not None:
-        base = builtin_machine_configs().get(machine.based_on)
-        toolhead = toolhead if base is None else base.toolheads[0]
-    return shaped_head(toolhead) or placeholder_head(machine)
+    return shaped_head(machine) or placeholder_head(machine)
 
 
 def load_toolhead_model(path: Path = TOOLHEAD_MODEL) -> list[TriMesh] | str:

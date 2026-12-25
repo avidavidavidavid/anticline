@@ -73,6 +73,7 @@ from numpy.typing import NDArray
 
 from anticline.machine.clearance import ClearanceCone, ClearanceError
 from anticline.machine.config import HeadPart, MachineConfig
+from anticline.machine.configfile import head_shape
 from anticline.machine.headshape import HeadBox, head_boxes, uncovered_boxes
 from anticline.sim.heightfield import DEFAULT_CELL_MM, Heightfield
 from anticline.toolpath.ir import Feature, Toolpath
@@ -489,7 +490,7 @@ def check_print(toolpath: Toolpath, machine: MachineConfig) -> SafetyReport:
     report = (
         bounds
         if not bounds.ok
-        else check_collisions(toolpath, gate_cone(machine), shape=machine.toolheads[0].shape)
+        else check_collisions(toolpath, gate_cone(machine), shape=head_shape(machine))
     )
     _last_check = (toolpath, machine, signature, report)
     return report
