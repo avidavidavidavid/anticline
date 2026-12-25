@@ -81,6 +81,7 @@ Anchors can also blend straight into the next anchor above them. See [ADR-0010](
 | Bambu Lab A1 mini | Reference printer: tested most |
 | Bambu Lab P1S | Tested |
 | Qidi Plus 4 | Tested |
+| Bambu Lab H2D | Slicing and preview only, no export yet |
 | Other printers | **Untested drafts** for 26 more printers (Bambu, Prusa, Creality, Snapmaker and Qidi) in [`spikes/printer_profiles/`](spikes/printer_profiles/), coming to the app soon. Measure your toolhead clearance ([how we measured the A1 mini](docs/machine/a1-mini-clearance.md)) before printing non-planar parts<sup>\*</sup> |
 
 <sup>\*</sup> Please share any measurements or printer profiles you make and test in a GitHub issue with the `enhancement` label, and they'll be included in upcoming releases!
