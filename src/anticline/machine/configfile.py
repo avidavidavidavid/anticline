@@ -9,6 +9,7 @@ Context:
     - a machine has axes x, y, z and e exactly once; x/y/z have a travel range that
       contains the build volume, e has none;
     - toolhead, plate, keep-out and I/O names are unique; keep-out boxes are proper;
+    - each toolhead's head parts have unique names and are solids (ADR-0023);
     - the layer-height range is ordered and its maximum is below the nozzle size;
     - a machine config file is named after its id (``machine_configs/<id>.json``);
     - system-config machine ids are unique and refer to known machine configs.
@@ -39,6 +40,7 @@ from anticline.machine.config import (
     MachineEntry,
     SystemConfig,
 )
+from anticline.machine.headshape import HeadShapeError, part_mesh
 
 log = logging.getLogger(__name__)
 
@@ -139,6 +141,13 @@ def validate_machine_config(cfg: MachineConfig, *, source: str = "<memory>") -> 
                 f"{axis.name} travel {lo}..{hi} mm",
             )
     _unique([t.name for t in cfg.toolheads], "$.toolheads", source)
+    for i, head in enumerate(cfg.toolheads):
+        _unique([part.name for part in head.shape], f"$.toolheads[{i}].shape", source)
+        for j, part in enumerate(head.shape):
+            try:
+                part_mesh(part)
+            except HeadShapeError as exc:
+                raise ConfigFileError(source, f"$.toolheads[{i}].shape[{j}]: {exc}") from exc
     _unique([p.name for p in cfg.plates], "$.plates", source)
     _unique([k.name for k in cfg.keepouts], "$.keepouts", source)
     _unique([p.name for p in cfg.io], "$.io", source)

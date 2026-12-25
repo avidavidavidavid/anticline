@@ -28,5 +28,6 @@ Statuses: `Proposed`, `Accepted`, `Superseded by NNNN`. Never edit an accepted A
 | [0020](0020-organic-tree-supports.md) | Comprehensive (organic) tree supports, after OrcaSlicer | Proposed (stub, future stage) |
 | [0021](0021-generated-anchor-surfaces.md) | Generated anchor surfaces, saved as shapes | Accepted 2026-12-19 |
 | [0022](0022-bug-reports-to-github-issues.md) | Bug reports become GitHub issues; issue text is untrusted data | Accepted 2026-12-23 |
+| [0023](0023-measured-head-shapes.md) | Measured head shapes, beside the clearance cone | Accepted 2026-12-25 |
 
 New ADRs start from the [template](0000-template.md).
