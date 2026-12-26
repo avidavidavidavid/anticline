@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/avidavidavidavid/anticline/releases"><img alt="Release: 0.1.0b2 beta" src="https://img.shields.io/badge/release-0.1.0b2%20beta-e07a2f"></a>
+  <a href="https://github.com/avidavidavidavid/anticline/releases"><img alt="Release: 0.1.0b3 beta" src="https://img.shields.io/badge/release-0.1.0b3%20beta-e07a2f"></a>
   <a href="LICENSE"><img alt="Licence: AGPL-3.0-or-later" src="https://img.shields.io/badge/licence-AGPL--3.0--or--later-1f4e79"></a>
   <img alt="Python 3.13" src="https://img.shields.io/badge/python-3.13-3776ab">
   <img alt="Platform: Windows" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-57606a">
@@ -74,7 +74,7 @@ Anchors can also blend straight into the next anchor above them. See [ADR-0010](
 
 ## Status
 
-**Beta (0.1.0b2).** Anticline prints real parts, but expect some bugs. Check every preview before you send it to a printer, and report quality issues (with pictures please!) if you run into any.
+**Beta (0.1.0b3).** Anticline prints real parts, but expect some bugs. Check every preview before you send it to a printer, and report quality issues (with pictures please!) if you run into any.
 
 | Printer | Status |
 |---|---|
