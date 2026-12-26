@@ -329,7 +329,7 @@ def is_single_plane(anchor: AnchorSurface) -> bool:
 
 
 class Level(Protocol):
-    """One end of a blend zone: a flat plane or an anchor (z and its gradient)."""
+    """One end of a blend zone: a flat plane or an anchor (z, its gradient and its range)."""
 
     def z(self, xy: ArrayLike) -> NDArray[np.float64]:
         """Height at each point (n, 2) -> (n,), mm."""
@@ -337,6 +337,10 @@ class Level(Protocol):
 
     def gradient(self, xy: ArrayLike) -> NDArray[np.float64]:
         """Gradient at each point (n, 2) -> (n, 2)."""
+        ...
+
+    def z_range(self) -> tuple[float, float]:
+        """Lowest and highest point, mm."""
         ...
 
 
@@ -353,6 +357,10 @@ class FlatLevel:
     def gradient(self, xy: ArrayLike) -> NDArray[np.float64]:
         """Zero everywhere."""
         return np.zeros((len(np.atleast_2d(np.asarray(xy, dtype=np.float64))), 2))
+
+    def z_range(self) -> tuple[float, float]:
+        """``height`` twice, mm."""
+        return self.height, self.height
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -375,6 +383,11 @@ class OffsetLevel:
     def gradient(self, xy: ArrayLike) -> NDArray[np.float64]:
         """The base's slope (a vertical shift doesn't change it)."""
         return self.base.gradient(xy)
+
+    def z_range(self) -> tuple[float, float]:
+        """The base's range plus ``dz``, mm."""
+        low, high = self.base.z_range()
+        return low + self.dz, high + self.dz
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -412,6 +425,12 @@ class ZoneSurface:
     def mid(self, xy: ArrayLike) -> NDArray[np.float64]:
         """Half-way between S_(k-1) and S_k, mm."""
         return self._at(xy, (self.k - 0.5) / self.count)
+
+    def mid_range(self) -> tuple[float, float]:
+        """Heights ``mid`` stays between, mm: the same blend of the two levels' ranges."""
+        fraction = (self.k - 0.5) / self.count
+        (a_low, a_high), (b_low, b_high) = self.lower.z_range(), self.upper.z_range()
+        return a_low + fraction * (b_low - a_low), a_high + fraction * (b_high - a_high)
 
     def gap_gradient(self, xy: ArrayLike) -> NDArray[np.float64]:
         """(grad B - grad A) / N, float64 (n, 2)."""
@@ -452,6 +471,12 @@ class BlendSurface:
     def mid(self, xy: ArrayLike) -> NDArray[np.float64]:
         """Half-way between S_(k-1) and S_k, mm: where the part is cut for this layer."""
         return self._level(xy, (self.k - 0.5) / self.count)
+
+    def mid_range(self) -> tuple[float, float]:
+        """Heights ``mid`` stays between, mm: z0 blended with the anchor's range."""
+        fraction = (self.k - 0.5) / self.count
+        low, high = self.anchor.z_range()
+        return self.z0 + fraction * (low - self.z0), self.z0 + fraction * (high - self.z0)
 
     def gap_gradient(self, xy: ArrayLike) -> NDArray[np.float64]:
         """Gradient of the gap: the anchor's slope / N, float64 (n, 2)."""

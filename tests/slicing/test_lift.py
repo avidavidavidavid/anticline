@@ -68,6 +68,9 @@ class TiltedSurface:
         out: F64 = self.z(xy) - self.gap(xy) / 2.0
         return out
 
+    def mid_range(self) -> tuple[float, float]:
+        return -math.inf, math.inf
+
     def gap_gradient(self, xy: ArrayLike) -> F64:
         q = self._q(xy)
         out: F64 = np.tile([self.gx, self.gy], (len(q), 1)) + self._mask(q)[:, None]

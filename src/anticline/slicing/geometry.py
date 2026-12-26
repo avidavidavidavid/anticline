@@ -117,6 +117,11 @@ class Region:
         """
         return Region(self.cross_section.simplify(tolerance_mm))
 
+    def same_outline(self, other: Region) -> bool:
+        """True if both have exactly the same polygons, corner for corner."""
+        mine, theirs = self.polygons(), other.polygons()
+        return len(mine) == len(theirs) and all(map(np.array_equal, mine, theirs))
+
     def islands(self) -> list[Region]:
         """Split into separate pieces (each an outline with its own holes)."""
         return [Region(cs) for cs in self.cross_section.decompose()]
@@ -293,6 +298,11 @@ class Solid:
             for top, bottom in zip(triangles, floor, strict=True)
         ]
         return Solid(manifold3d.Manifold.batch_boolean(prisms, manifold3d.OpType.Add))
+
+    @property
+    def triangle_count(self) -> int:
+        """Number of surface triangles."""
+        return int(self.manifold.num_tri())
 
     def refined(self, length_mm: float) -> Solid:
         """The same solid with its edges split to about ``length_mm``.

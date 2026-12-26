@@ -38,9 +38,10 @@ Travel:
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import logging
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -107,6 +108,12 @@ MAX_SIZING_ROUNDS: Final = 20
 """Rounds of re-sizing a blend as its footprint grows downward (see ``_blend_field``)."""
 ANCHOR_OVERLAP_MM2: Final = 0.01
 """A piece whose shadow overlaps an anchor's outline by more than this is bent by it."""
+SLAB_LAYERS: Final = 16
+"""Curved layers cut from one slab of the part (``_sources``)."""
+SLAB_MARGIN_MM: Final = 2.0 * CURVED_REFINE_MM
+"""How far the slab reaches past the layers cut from it, mm."""
+SLAB_MIN_TRIANGLES: Final = 4096
+"""Solids with fewer triangles are cut whole."""
 BELOW_ANCHOR_MM: Final = 0.01
 """The first footprint is taken this far below the anchor's lowest point, so an anchor
 that is the part's flat top still has the part beneath it."""
@@ -425,9 +432,9 @@ def slice_plate(
             )
         volume += bent.volume
         placed.append(bent)
-    for job in jobs:
+    for job, source in _sources(jobs):
         stop()
-        job.outline = _cut(job, settings)
+        job.outline = _cut(_Job(source, job.layer), settings)
     modifiers = _modifier_bodies(plate)
     if modifiers:
         stop()
@@ -585,6 +592,37 @@ def _cut_modifiers(jobs: list[_Job], modifiers: list[Body], settings: SliceSetti
             )
             pattern = body.infill_pattern or settings.sparse_infill_pattern
             job.modifiers.append((area, density, pattern, body.wall_loops))
+
+
+def _sources(jobs: list[_Job]) -> Iterator[tuple[_Job, Solid]]:
+    """Each job with the solid to cut its outline from: its own, or a slab of it.
+
+    Context:
+        A curved cut shifts every vertex of the solid (``section_along``), but only the
+        triangles near the layer matter. On a tall part through several anchors, almost
+        all of that work was for other layers (2026-12-26).
+
+    Algorithm:
+        Up to ``SLAB_LAYERS`` curved layers in a row share the slab between the lowest
+        and highest point of their middle surfaces, plus ``SLAB_MARGIN_MM``. The margin
+        is more than a refined triangle's height, so the triangles the layers cut are
+        whole and the outlines come out the same. Small solids aren't worth it.
+    """
+    for (solid_id, curved), group in itertools.groupby(
+        jobs, key=lambda job: (id(job.solid), job.layer.surface is not None)
+    ):
+        del solid_id
+        members = list(group)
+        if not curved or members[0].solid.triangle_count < SLAB_MIN_TRIANGLES:
+            yield from ((job, job.solid) for job in members)
+            continue
+        for few in itertools.batched(members, SLAB_LAYERS, strict=False):
+            ranges = [job.layer.surface.mid_range() for job in few if job.layer.surface]
+            slab = few[0].solid.trimmed(
+                min(low for low, _high in ranges) - SLAB_MARGIN_MM,
+                max(high for _low, high in ranges) + SLAB_MARGIN_MM,
+            )
+            yield from ((job, slab) for job in few)
 
 
 def _cut(job: _Job, settings: SliceSettings) -> Region:
@@ -1041,9 +1079,10 @@ def _part_stack(
         anchors' heights over the shadow. So: start with the shadow around the
         anchors' own heights, extend, sort the anchors bottom-up, build the stack
         (``slicing.stack.build_stack``), and if its zones reach further, take the
-        shadow over the new range and do it again. The shadow only grows, so this
-        settles in a round or two. Then the part is split into pieces over the
-        range; pieces no anchor passes through stay flat.
+        shadow over the new range and do it again, unless it didn't change (upright
+        walls). The shadow only grows, so this settles in a round or two. Then the
+        part is split into pieces over the range; pieces no anchor passes through
+        stay flat.
     """
     bases: list[tuple[Body, AnchorSurface, Region]] = []
     for body in anchor_bodies:
@@ -1065,8 +1104,12 @@ def _part_stack(
     lo_cut = min(lows) - BELOW_ANCHOR_MM
     hi_cut = min(max(highs) + BELOW_ANCHOR_MM, part_top)
     try:
+        shadow: Region | None = None
         for _ in range(MAX_SIZING_ROUNDS):
+            before = shadow
             shadow = solid.trimmed(lo_cut, hi_cut).footprint()
+            if before is not None and shadow.same_outline(before):
+                break  # the stack was sized over this very shadow
             extended = [
                 (body, extend_anchor(base, outline, shadow, slope_limit_deg=slope_limit_deg))
                 for body, base, outline in bases

@@ -47,6 +47,10 @@ class LayerSurface(Protocol):
         """Half-way between this layer's top and the one below: where to cut the part."""
         ...
 
+    def mid_range(self) -> tuple[float, float]:
+        """Heights between which all of ``mid`` lies, mm (it may reach less far)."""
+        ...
+
     def gap_gradient(self, xy: ArrayLike) -> NDArray[np.float64]:
         """Gradient of ``gap``, float64 (n, 2): lines across it keep a constant gap."""
         ...
