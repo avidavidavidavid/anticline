@@ -15,16 +15,25 @@ Context:
 
 from __future__ import annotations
 
+import os
 import threading
 import time
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Literal
 
 import numpy as np
 
-from anticline.io.importer import ModelImportError, clean_text, import_file
+from anticline.io.importer import (
+    ImportCancelledError,
+    ImportResult,
+    ImportTimeoutError,
+    ModelImportError,
+    clean_text,
+    import_file,
+)
 from anticline.io.project_file import (
     PROJECT_SCHEMA_VERSION,
     BodyDoc,
@@ -36,6 +45,7 @@ from anticline.io.project_file import (
     source_doc,
     write_project,
 )
+from anticline.io.worker_process import DEFAULT_MEMORY_LIMIT, POLL_S
 from anticline.model.body import AnchorBeforeMode, AnchorMode, Body, BodyKind, Role, SourceRef
 from anticline.model.primitives import Shape, SurfaceSpec, surface_mesh, surface_triangle_count
 from anticline.model.project import Plate, Project
@@ -47,9 +57,13 @@ from anticline.settings.schema import SettingError
 from anticline.settings.session import SettingsSession
 
 MAX_PROJECT_TRIANGLES: Final = 20_000_000
+"""Triangles kept across all sources of an opened project (SEC-019)."""
 MAX_GENERATED_BODIES: Final = 64
 """Generated surfaces restored from one project at most (a real plate needs a few)."""
-"""Triangles kept across all sources of an opened project (SEC-019)."""
+PARALLEL_IMPORTS: Final = 4
+"""Small sources re-imported side by side at most. They share what one alone may use."""
+SMALL_SOURCE_BYTES: Final = 4 << 20
+"""Larger sources are imported alone, with the whole memory cap (4 MiB)."""
 MAX_OFFSET_MM: Final = 1e6
 SCALE_RANGE: Final = (1e-3, 1e3)
 """Placements outside these bounds are refused on open (SEC-023)."""
@@ -215,6 +229,118 @@ def _generated_body(entry: BodyDoc, spec: SurfaceSpec, transform: Transform) -> 
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _Source:
+    """One import to do. Copies of a file read the same way share one.
+
+    Attributes:
+        sha256: The file's checksum, which ``read_project`` verified while extracting it.
+        size: Its size as the project states it, bytes (at least the real one).
+        suffix: File type, which decides how it is read.
+        up_axis: "Z" or "Y".
+    """
+
+    sha256: str
+    size: int
+    suffix: str
+    up_axis: Literal["Z", "Y"]
+
+
+type _Imported = ImportResult | ModelImportError | None
+"""An import's bodies, why it failed, or None if the project's time was up."""
+
+
+def _next_batch(waiting: Mapping[_Source, Path]) -> dict[_Source, Path]:
+    """The files to import next, side by side: the first small ones, or one large one alone.
+
+    Only on Windows. Elsewhere the memory cap (``RLIMIT_AS``) also counts memory that is
+    merely reserved, so a share of it would stop healthy workers.
+    """
+    first = next(iter(waiting))
+    if os.name != "nt" or first.size > SMALL_SOURCE_BYTES:
+        return {first: waiting[first]}
+    small = [source for source in waiting if source.size <= SMALL_SOURCE_BYTES]
+    return {source: waiting[source] for source in small[:PARALLEL_IMPORTS]}
+
+
+def _import_batch(
+    batch: Mapping[_Source, Path],
+    *,
+    timeout_s: float,
+    remaining_s: Callable[[], float],
+    triangles_left: int,
+    cancel: threading.Event | None,
+) -> dict[_Source, _Imported]:
+    """Import a few files side by side, each in its own contained worker.
+
+    Args:
+        batch: The files (untrusted), from ``_next_batch``.
+        timeout_s: Longest one import may take.
+        remaining_s: Time left for the whole project, seconds.
+        triangles_left: Triangles the project may still add (SEC-019).
+        cancel: Set it to stop the imports.
+
+    Context:
+        Most of a small file's second is its worker starting up, so a plate of nine
+        small parts took eight seconds to open one at a time (2026-12-26).
+
+        The threads are daemons, so closing the app never waits for them (SEC-019). A
+        ``ThreadPoolExecutor`` would: Python joins its threads at exit.
+
+    Invariants:
+        The imports running at one time get no more memory and triangles together than
+        one alone. So a file that fails with its share is tried again by itself with the
+        whole allowance (whatever the reason given: OCCT can report running out of memory
+        as a file it can't read). One that ran out of time isn't.
+    """
+
+    def run(source: _Source, share: int) -> _Imported:
+        if cancel is not None and cancel.is_set():
+            return ImportCancelledError("the import was stopped")
+        limit = min(timeout_s, remaining_s())
+        if limit <= 0:
+            return None
+        try:
+            return import_file(
+                batch[source],
+                up_axis=source.up_axis,
+                timeout_s=limit,
+                memory_limit=DEFAULT_MEMORY_LIMIT // share,
+                max_triangles=None if share == 1 else triangles_left // share,
+                cancel=cancel,
+            )
+        except ModelImportError as exc:
+            return exc
+
+    share = len(batch)
+    if share == 1:
+        return {source: run(source, 1) for source in batch}
+    results: dict[_Source, _Imported] = {}
+    unexpected: list[BaseException] = []
+
+    def work(source: _Source) -> None:
+        try:
+            results[source] = run(source, share)
+        except BaseException as exc:  # raised again below, on the caller's thread
+            unexpected.append(exc)
+
+    threads = [threading.Thread(target=work, args=(s,), name="import", daemon=True) for s in batch]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        while thread.is_alive():
+            thread.join(POLL_S)  # in steps, so Ctrl+C gets through on Windows
+    if unexpected:
+        raise unexpected[0]
+    for source in batch:
+        first = results[source]
+        if isinstance(first, ModelImportError) and not isinstance(
+            first, ImportTimeoutError | ImportCancelledError
+        ):
+            results[source] = run(source, 1) or first
+    return results
+
+
 def open_project_file(
     path: Path,
     folder: Path,
@@ -231,7 +357,7 @@ def open_project_file(
         timeout_s: Import timeout per source.
         deadline_s: Time allowed for all imports together; sources not reached in
             time are reported in ``warnings``.
-        cancel: Set it to stop between sources (e.g. when the window closes).
+        cancel: Set it to stop, also during an import (e.g. when the window closes).
 
     Returns:
         The rebuilt project; anything that could not be restored is listed in
@@ -242,8 +368,9 @@ def open_project_file(
             was set.
 
     Algorithm:
-        Sources are re-imported one at a time, and each import is dropped once its
-        bodies are built, so peak memory is one import plus the kept meshes.
+        Small sources are re-imported a few at a time and large ones alone
+        (``_import_batch``), each file content once. An import is dropped once its
+        bodies are built, so peak memory is one batch plus the kept meshes.
     """
     started = time.monotonic()
     loaded = read_project(path, folder)
@@ -277,6 +404,21 @@ def open_project_file(
             continue
         if entry.source is not None:
             groups.setdefault((entry.source, entry.up_axis), []).append(position)
+    listed = {s.id: s for s in doc.sources}
+    sources = {
+        (name, axis): _Source(
+            listed[name].sha256,
+            listed[name].size,
+            loaded.sources[name].suffix.lower(),
+            "Y" if axis == "Y" else "Z",
+        )
+        for name, axis in groups
+    }
+    waiting: dict[_Source, Path] = {}  # not imported yet, in order of first use
+    for (source_id, _axis), source in sources.items():
+        waiting.setdefault(source, loaded.sources[source_id])
+    uses = Counter(sources.values())
+    ready: dict[_Source, _Imported] = {}
     for (source_id, up_axis), positions in groups.items():
         if cancel is not None and cancel.is_set():
             raise ProjectFileError(f"{path.name}: opening was cancelled")
@@ -284,14 +426,31 @@ def open_project_file(
         if remaining <= 0 or triangles > MAX_PROJECT_TRIANGLES:
             reason = "took too long" if remaining <= 0 else "is too large"
             warnings.append(f"{names[source_id]}: not opened (the project {reason})")
+            ready.clear()  # nothing after this one is opened either
             continue
-        axis: Literal["Z", "Y"] = "Y" if up_axis == "Y" else "Z"
-        try:
-            result = import_file(
-                loaded.sources[source_id], up_axis=axis, timeout_s=min(timeout_s, remaining)
+        source = sources[source_id, up_axis]
+        if source not in ready:
+            batch = _next_batch(waiting)
+            ready |= _import_batch(
+                batch,
+                timeout_s=timeout_s,
+                remaining_s=lambda: deadline_s - (time.monotonic() - started),
+                triangles_left=MAX_PROJECT_TRIANGLES - triangles,
+                cancel=cancel,
             )
-        except ModelImportError as exc:
-            warnings.append(f"{names[source_id]}: could not be re-imported ({exc})")
+            if cancel is not None and cancel.is_set():
+                raise ProjectFileError(f"{path.name}: opening was cancelled")
+            for done in batch:
+                del waiting[done]
+        result = ready[source]
+        uses[source] -= 1
+        if uses[source] == 0:
+            del ready[source]
+        if result is None:
+            warnings.append(f"{names[source_id]}: not opened (the project took too long)")
+            continue
+        if isinstance(result, ModelImportError):
+            warnings.append(f"{names[source_id]}: could not be re-imported ({result})")
             continue
         triangles += sum(len(b.mesh.faces) for b in result.bodies)
         for position in positions:

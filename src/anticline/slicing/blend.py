@@ -35,12 +35,11 @@ from numpy.typing import ArrayLike, NDArray
 from anticline.slicing.anchor_clip import points_in_region
 from anticline.slicing.field import Layer
 from anticline.slicing.geometry import Region
+from anticline.slicing.overlay import corners_and_edges, edge_crossings, outline_edges
 from anticline.slicing.surface import AnchorSurface
 
 EPS_MM: Final = 1e-9
 """Heights closer than this count as equal (sizing and boundary tests)."""
-EDGE_CHUNK: Final = 1 << 20
-"""Edge pairs tested at once in ``anchor_range``, to bound memory."""
 CURVED_REFINE_MM: Final = 0.5
 """Edge length the solid is refined to before a curved cut (ADR-0010 §5)."""
 
@@ -315,40 +314,13 @@ def anchor_range(anchor: AnchorSurface, region: Region) -> tuple[float, float]:
     polygons = region.polygons()
     if not polygons:
         raise BlendError("the part has no footprint to blend over")
-    corners = anchor.triangles[:, :, :2].reshape(-1, 2)
+    corners, edges = corners_and_edges(anchor.triangles)
     inside = corners[points_in_region(corners, region)]
-    outline = np.concatenate(polygons)
-    region_edges = np.concatenate([np.stack([p, np.roll(p, -1, axis=0)], axis=1) for p in polygons])
-    anchor_edges = np.stack(
-        [anchor.triangles[:, [0, 1, 2], :2], anchor.triangles[:, [1, 2, 0], :2]], axis=2
-    ).reshape(-1, 2, 2)
-    crossings = _edge_crossings(anchor_edges, region_edges)
-    heights = anchor.z(np.concatenate([inside, outline, crossings]))
+    crossings = edge_crossings(edges, outline_edges(polygons))
+    heights = anchor.z(np.concatenate([inside, *polygons, crossings]))
     if not np.isfinite(heights).any():
         raise BlendError("the anchor doesn't cover the part")
     return float(np.nanmin(heights)), float(np.nanmax(heights))
-
-
-def _edge_crossings(a: NDArray[np.float64], b: NDArray[np.float64]) -> NDArray[np.float64]:
-    """Points where segments ``a`` (p, 2, 2) cross segments ``b`` (q, 2, 2), float64 (k, 2).
-
-    Parallel pairs are skipped (their end points are already candidates).
-    """
-    found: list[NDArray[np.float64]] = [np.empty((0, 2))]
-    step = max(1, EDGE_CHUNK // max(len(b), 1))
-    q0, s = b[:, 0], b[:, 1] - b[:, 0]
-    for start in range(0, len(a), step):  # chunks of whole arrays, not per edge
-        p0 = a[start : start + step, 0][:, None, :]
-        r = (a[start : start + step, 1] - a[start : start + step, 0])[:, None, :]
-        denom = r[..., 0] * s[None, :, 1] - r[..., 1] * s[None, :, 0]
-        qp = q0[None, :, :] - p0
-        with np.errstate(divide="ignore", invalid="ignore"):
-            t = (qp[..., 0] * s[None, :, 1] - qp[..., 1] * s[None, :, 0]) / denom
-            u = (qp[..., 0] * r[..., 1] - qp[..., 1] * r[..., 0]) / denom
-        hit = (np.abs(denom) > 1e-15) & (t >= 0) & (t <= 1) & (u >= 0) & (u <= 1)
-        rows, cols = np.nonzero(hit)
-        found.append(p0[rows, 0] + t[rows, cols][:, None] * r[rows, 0])
-    return np.concatenate(found)
 
 
 def is_single_plane(anchor: AnchorSurface) -> bool:
@@ -357,7 +329,7 @@ def is_single_plane(anchor: AnchorSurface) -> bool:
 
 
 class Level(Protocol):
-    """One end of a blend zone: a flat plane or an anchor (z and its gradient)."""
+    """One end of a blend zone: a flat plane or an anchor (z, its gradient and its range)."""
 
     def z(self, xy: ArrayLike) -> NDArray[np.float64]:
         """Height at each point (n, 2) -> (n,), mm."""
@@ -365,6 +337,10 @@ class Level(Protocol):
 
     def gradient(self, xy: ArrayLike) -> NDArray[np.float64]:
         """Gradient at each point (n, 2) -> (n, 2)."""
+        ...
+
+    def z_range(self) -> tuple[float, float]:
+        """Lowest and highest point, mm."""
         ...
 
 
@@ -381,6 +357,10 @@ class FlatLevel:
     def gradient(self, xy: ArrayLike) -> NDArray[np.float64]:
         """Zero everywhere."""
         return np.zeros((len(np.atleast_2d(np.asarray(xy, dtype=np.float64))), 2))
+
+    def z_range(self) -> tuple[float, float]:
+        """``height`` twice, mm."""
+        return self.height, self.height
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -403,6 +383,11 @@ class OffsetLevel:
     def gradient(self, xy: ArrayLike) -> NDArray[np.float64]:
         """The base's slope (a vertical shift doesn't change it)."""
         return self.base.gradient(xy)
+
+    def z_range(self) -> tuple[float, float]:
+        """The base's range plus ``dz``, mm."""
+        low, high = self.base.z_range()
+        return low + self.dz, high + self.dz
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -440,6 +425,12 @@ class ZoneSurface:
     def mid(self, xy: ArrayLike) -> NDArray[np.float64]:
         """Half-way between S_(k-1) and S_k, mm."""
         return self._at(xy, (self.k - 0.5) / self.count)
+
+    def mid_range(self) -> tuple[float, float]:
+        """Heights ``mid`` stays between, mm: the same blend of the two levels' ranges."""
+        fraction = (self.k - 0.5) / self.count
+        (a_low, a_high), (b_low, b_high) = self.lower.z_range(), self.upper.z_range()
+        return a_low + fraction * (b_low - a_low), a_high + fraction * (b_high - a_high)
 
     def gap_gradient(self, xy: ArrayLike) -> NDArray[np.float64]:
         """(grad B - grad A) / N, float64 (n, 2)."""
@@ -480,6 +471,12 @@ class BlendSurface:
     def mid(self, xy: ArrayLike) -> NDArray[np.float64]:
         """Half-way between S_(k-1) and S_k, mm: where the part is cut for this layer."""
         return self._level(xy, (self.k - 0.5) / self.count)
+
+    def mid_range(self) -> tuple[float, float]:
+        """Heights ``mid`` stays between, mm: z0 blended with the anchor's range."""
+        fraction = (self.k - 0.5) / self.count
+        low, high = self.anchor.z_range()
+        return self.z0 + fraction * (low - self.z0), self.z0 + fraction * (high - self.z0)
 
     def gap_gradient(self, xy: ArrayLike) -> NDArray[np.float64]:
         """Gradient of the gap: the anchor's slope / N, float64 (n, 2)."""

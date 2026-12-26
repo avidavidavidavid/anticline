@@ -14,7 +14,7 @@ Context:
       tail is read back, never an unbounded pipe;
     - **quiet and minimal**: no console window, a small explicit environment, the
       temporary folder as working directory;
-    - a hard timeout.
+    - a hard timeout, and a ``cancel`` event that stops the worker at once.
 
     Packaging note (S20): a frozen exe needs its own worker entry; this module assumes
     a normal Python installation or virtual environment.
@@ -28,6 +28,8 @@ import os
 import site
 import subprocess
 import sys
+import threading
+import time
 import traceback
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -36,6 +38,8 @@ from typing import Final
 
 DEFAULT_MEMORY_LIMIT: Final = 6 << 30
 """Most memory one worker may commit (6 GiB)."""
+POLL_S: Final = 0.2
+"""How often a running worker's ``cancel`` event is looked at, seconds."""
 STDERR_TAIL_BYTES: Final = 4096
 
 _BOOTSTRAP: Final = (
@@ -61,6 +65,10 @@ _SAFE_ENV_KEYS: Final = (
 
 class WorkerTimeoutError(Exception):
     """The worker ran longer than allowed and was killed."""
+
+
+class WorkerCancelledError(Exception):
+    """``cancel`` was set while the worker ran; it was killed."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,7 +144,13 @@ def _stderr(text: str) -> None:
 
 
 def _minimal_env() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if k.upper() in _SAFE_ENV_KEYS}
+    """The few variables a worker needs, and one thread for numpy's linear algebra.
+
+    With a thread per core, OpenBLAS alone set aside about 0.8 GiB on a 32-core machine,
+    in workers that never use it (2026-12-26).
+    """
+    kept = {k: v for k, v in os.environ.items() if k.upper() in _SAFE_ENV_KEYS}
+    return kept | {"OPENBLAS_NUM_THREADS": "1"}
 
 
 class _IoCounters(ctypes.Structure):
@@ -237,12 +251,28 @@ def _posix_limits(memory_limit: int) -> Callable[[], None]:
     return apply
 
 
+def _wait(
+    process: subprocess.Popen[bytes], timeout_s: float, cancel: threading.Event | None
+) -> int:
+    """The exit code of ``process``; raises when its time is up or ``cancel`` is set."""
+    end = time.monotonic() + timeout_s
+    while True:
+        try:
+            return process.wait(timeout=max(0.0, min(POLL_S, end - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            if cancel is not None and cancel.is_set():
+                raise WorkerCancelledError("stopped by the user") from None
+            if time.monotonic() >= end:
+                raise WorkerTimeoutError(f"stopped after {timeout_s:g} s") from None
+
+
 def run_contained(
     command: Sequence[str],
     *,
     cwd: Path,
     timeout_s: float,
     memory_limit: int = DEFAULT_MEMORY_LIMIT,
+    cancel: threading.Event | None = None,
 ) -> WorkerResult:
     """Run ``command`` with a memory cap, a timeout and bounded output.
 
@@ -251,12 +281,14 @@ def run_contained(
         cwd: Working directory (the import's temporary folder); stderr is written there.
         timeout_s: Longest the process may run.
         memory_limit: Most memory it may commit, bytes.
+        cancel: Set it to stop the process early.
 
     Returns:
         The exit code and the tail of its error output.
 
     Raises:
         WorkerTimeoutError: If it ran longer than ``timeout_s`` (it is killed first).
+        WorkerCancelledError: If ``cancel`` was set (it is killed first).
         OSError: If the process cannot be started or contained.
     """
     stderr_path = cwd / "worker.stderr"
@@ -283,13 +315,13 @@ def run_contained(
                     process.wait()
                     raise
             try:
-                returncode = process.wait(timeout=timeout_s)
-            except subprocess.TimeoutExpired as exc:
+                returncode = _wait(process, timeout_s, cancel)
+            except BaseException:  # out of time, cancelled, or Ctrl+C
                 if job is not None:
                     job.kill_all()
                 process.kill()
                 process.wait()
-                raise WorkerTimeoutError(f"stopped after {timeout_s:g} s") from exc
+                raise
     finally:
         if job is not None:
             job.close()

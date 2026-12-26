@@ -36,6 +36,8 @@ Algorithm (check 1):
     ``G(x) = max_L (L + step - C(D_L(x)))``. The "+ step" makes the quantized
     result an over-estimate (never misses a collision). Only levels above the
     lowest nozzle height of the layer matter, so planar layers skip the work.
+    Coarse levels (``FIRST_LEVEL_STEP_MM``) are tried first and clear most layers;
+    the fine ones run only around the samples the coarse ones can't clear.
 
 Algorithm (check 4):
     A part is replaced by upright boxes at or below its underside
@@ -86,6 +88,9 @@ MAX_LEVELS: Final = 128
 MIN_LEVEL_STEP_MM: Final = 0.02
 """Heights are rounded up to this before banding, mm: the over-estimate when every
 band is kept, well under ``TOLERANCE_MM``."""
+FIRST_LEVEL_STEP_MM: Final = 0.08
+"""Coarser rounding tried first, mm. It over-estimates more, so a layer it clears is
+clear; only the others need the fine levels (a quarter of the distance transforms)."""
 SLOPE_TOLERANCE_DEG: Final = 0.05
 """Slopes this far over the limit are still accepted (rounding), degrees."""
 FLAT_RISE_MM: Final = 1e-6
@@ -276,9 +281,18 @@ def _check_layer(
     t = (np.arange(len(move_of)) - first) / np.maximum(counts[move_of] - 1, 1)
     points = starts[move_of] + (ends[move_of] - starts[move_of]) * t[:, None]
     iy, ix = field.cell_of(points[:, :2])
-    rows, cols = _window(field, cone, tan_a, z_floor, iy, ix)
-    g = _cone_dilation(field, cone, tan_a, z_floor, (rows, cols))
-    excess = g[iy - rows.start, ix - cols.start] - points[:, 2]
+    # Coarse levels first: they never read lower than the fine ones, so what they clear
+    # is clear. Only the samples they can't clear are looked at again, more finely.
+    excess = np.full(len(points), -np.inf)
+    unsure = np.arange(len(points))
+    for level_step in (FIRST_LEVEL_STEP_MM, MIN_LEVEL_STEP_MM):
+        at_y, at_x = iy[unsure], ix[unsure]
+        rows, cols = _window(field, cone, tan_a, z_floor, at_y, at_x)
+        g = _cone_dilation(field, cone, tan_a, z_floor, (rows, cols), level_step)
+        excess[unsure] = g[at_y - rows.start, at_x - cols.start] - points[unsure, 2]
+        unsure = np.flatnonzero(excess > TOLERANCE_MM)
+        if len(unsure) == 0:
+            break
     # Report each move once, with its worst overlap.
     worst = np.full(len(starts), -np.inf)
     np.maximum.at(worst, move_of, excess)
@@ -384,6 +398,7 @@ def _cone_dilation(
     tan_a: float,
     z_floor: float,
     window: tuple[slice, slice] | None = None,
+    level_step: float = MIN_LEVEL_STEP_MM,
 ) -> NDArray[np.float64]:
     """G(x) = max_y [H(y) - C(|x - y|)], never under-estimated.
 
@@ -392,20 +407,20 @@ def _cone_dilation(
     enough); the result then has the window's shape.
 
     Algorithm:
-        The heights above ``z_floor`` are rounded *up* to ``MIN_LEVEL_STEP_MM``;
+        The heights above ``z_floor`` are rounded *up* to ``level_step``;
         their distinct values are the band tops (thinned evenly to at most
         ``MAX_LEVELS``, always keeping the highest). For band (lower, top], the
         cells with H > lower get the value ``top`` (an over-estimate of at most
         the band width), and their distance transform gives
         ``top - C(distance)``. The maximum over all bands is G. With every band
-        kept, G is high by at most ``MIN_LEVEL_STEP_MM``.
+        kept, G is high by at most ``level_step``.
     """
     h = field.heights if window is None else field.heights[window]
     g = np.full(h.shape, -np.inf)
     above = h[h > z_floor]
     if above.size == 0:
         return g
-    q = MIN_LEVEL_STEP_MM
+    q = level_step
     tops = np.unique(np.ceil(above.astype(np.float64) / q - 1e-9) * q)
     if len(tops) > MAX_LEVELS:
         picks = np.unique(np.linspace(0, len(tops) - 1, MAX_LEVELS).round().astype(np.intp))

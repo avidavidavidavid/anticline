@@ -28,6 +28,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from anticline.model.body import Body
+from anticline.slicing.overlay import enumerate_boxes, expand
 
 SNAP_MM: Final = 0.05
 """Points this close outside the anchor's outline take the height of its nearest point."""
@@ -138,7 +139,7 @@ class AnchorSurface:
         )
         cx0, cy0 = _cell_of(lo, origin, cell, shape)
         cx1, cy1 = _cell_of(hi, origin, cell, shape)
-        cells, owners = _enumerate_boxes(cx0, cy0, cx1, cy1, shape[0])
+        cells, owners = enumerate_boxes(cx0, cy0, cx1, cy1, shape[0])
         order = np.argsort(cells, kind="stable")
         starts = np.searchsorted(cells[order], np.arange(shape[0] * shape[1] + 1)).astype(np.int64)
         return AnchorSurface(
@@ -236,7 +237,7 @@ class AnchorSurface:
         if len(q) == 0:
             return found
         cell = self._cells(q)
-        query, tri = _expand(self.starts[cell], self.starts[cell + 1], self.members)
+        query, tri = expand(self.starts[cell], self.starts[cell + 1], self.members)
         if len(query) == 0:
             return found
         u, v = _barycentric(q[query], self.triangles[tri, 0, :2], self.inverse[tri])
@@ -255,8 +256,8 @@ class AnchorSurface:
         found = np.full(len(q), -1, dtype=np.int64)
         cx0, cy0 = _cell_of(q - snap_mm, self.origin, self.cell_mm, self.shape)
         cx1, cy1 = _cell_of(q + snap_mm, self.origin, self.cell_mm, self.shape)
-        cells, owner = _enumerate_boxes(cx0, cy0, cx1, cy1, self.shape[0])
-        query, tri = _expand(self.starts[cells], self.starts[cells + 1], self.members)
+        cells, owner = enumerate_boxes(cx0, cy0, cx1, cy1, self.shape[0])
+        query, tri = expand(self.starts[cells], self.starts[cells + 1], self.members)
         if len(query) == 0:
             return found
         query = owner[query]
@@ -301,43 +302,6 @@ def _cell_of(
     """Grid (column, row) of each point (n, 2), clamped into the grid."""
     idx = np.floor((q - origin) / cell).astype(np.int64)
     return np.clip(idx[:, 0], 0, shape[0] - 1), np.clip(idx[:, 1], 0, shape[1] - 1)
-
-
-def _enumerate_boxes(
-    cx0: NDArray[np.int64],
-    cy0: NDArray[np.int64],
-    cx1: NDArray[np.int64],
-    cy1: NDArray[np.int64],
-    columns: int,
-) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
-    """Every grid cell inside each box [cx0..cx1] × [cy0..cy1], without a Python loop.
-
-    Returns:
-        (cell index, box index) pairs, each int64 (p,).
-    """
-    nx = cx1 - cx0 + 1
-    ny = cy1 - cy0 + 1
-    counts = nx * ny
-    owner = np.repeat(np.arange(len(counts), dtype=np.int64), counts)
-    local = np.arange(int(counts.sum()), dtype=np.int64) - np.repeat(
-        np.cumsum(counts) - counts, counts
-    )
-    width = np.repeat(nx, counts)
-    cx = np.repeat(cx0, counts) + local % width
-    cy = np.repeat(cy0, counts) + local // width
-    return cy * columns + cx, owner
-
-
-def _expand(
-    begin: NDArray[np.int64], end: NDArray[np.int64], members: NDArray[np.int64]
-) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
-    """Flatten CSR slices ``members[begin[i]:end[i]]`` into (i, member) pairs."""
-    counts = end - begin
-    which = np.repeat(np.arange(len(counts), dtype=np.int64), counts)
-    local = np.arange(int(counts.sum()), dtype=np.int64) - np.repeat(
-        np.cumsum(counts) - counts, counts
-    )
-    return which, members[np.repeat(begin, counts) + local]
 
 
 def _barycentric(

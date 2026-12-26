@@ -893,6 +893,23 @@ Each stage ends with its exit criteria met, docs updated, a review pass, and sma
 - **2026-12-21:** A1 mini Benchy with its cabin roof as an anchor printed a clean, smooth flat roof (owner: "very impressed"). Qidi ASA fin plate: wave beads too thick, rough undersides; next tests are a minimum wave bead thickness and ring overlap (Q-12). v0.1.0b2 released through the new workflow.
 - **2026-12-20: Windows installer** (Inno Setup, per-user, `.anticline` association) and a tag-driven release workflow; code signing via Azure Artifact Signing once the owner's identity validation completes ([research](research/installer-and-signing.md)).
 
+**2026-12-26: faster slicing and opening (owner: complex parts with several anchors took up to a minute).** Every step gives bit-identical toolpaths on eleven projects and a Benchy.
+
+| Case | Slice before, s | Slice now, s | Check before, s | Check now, s |
+|---|---|---|---|---|
+| Benchy (225,706 triangles) through a curved surface, fade from bottom | 52.3 | **9.5** | 1.3 | 0.7 |
+| 40 mm cylinder through two generated curved surfaces | 209 | **1.8** | 2.6 | 1.2 |
+| The same through four | not measured | **3.9** | 5.0 | 2.3 |
+| Multiplane tower (eight anchors) | 7.4 | **1.3** | 0.7 | 0.4 |
+| Demo project | 4.0 | **2.0** | 2.7 | 0.8 |
+
+- **Layout of blend layers:** only nearby edges of two surfaces are tested against each other (`slicing.overlay`), each edge once, and a stack whose footprint doesn't change is sized once.
+- **Cutting:** sixteen curved layers at a time are cut from a slab of the part, not from the whole refined part.
+- **Lifting:** all lines of a fill go onto the curved layer together.
+- **Collision check:** coarse height steps first; only the spots they can't clear get the fine ones.
+- **Opening projects:** identical files are imported once and, on Windows, up to four small ones side by side with a shared memory cap (security review done). A project with nine CAD parts opens in 2 s, before in 8 s. Cancelling stops a running import at once.
+- **Next, if it is ever needed:** cutting (`Solid.section_along`) is still the largest part on dense meshes.
+
 ### Phase 3+ (post-MVP roadmap, so the reach goals have a home)
 
 The full feature list, with the stage each feature lands in, is in [FEATURES.md](FEATURES.md).

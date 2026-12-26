@@ -35,7 +35,6 @@ from dataclasses import dataclass
 from typing import Final
 
 import numpy as np
-from numpy.typing import NDArray
 
 from anticline.model.body import AnchorBeforeMode, AnchorMode
 from anticline.slicing.anchor_clip import points_in_region
@@ -47,7 +46,6 @@ from anticline.slicing.blend import (
     Level,
     OffsetLevel,
     ZoneSurface,
-    _edge_crossings,
     anchor_range,
     size_above,
     size_blend,
@@ -55,6 +53,7 @@ from anticline.slicing.blend import (
 )
 from anticline.slicing.field import Layer
 from anticline.slicing.geometry import Region
+from anticline.slicing.overlay import corners_and_edges, edge_crossings, outline_edges
 from anticline.slicing.surface import AnchorSurface
 
 ABOVE_MM: Final = 1e-3
@@ -176,25 +175,16 @@ def difference_range(
     polygons = region.polygons()
     if not polygons:
         raise BlendError("the part has no footprint between its anchors")
-    region_edges = np.concatenate([np.stack([p, np.roll(p, -1, axis=0)], axis=1) for p in polygons])
-
-    def edges(anchor: AnchorSurface) -> NDArray[np.float64]:
-        edge_pairs: NDArray[np.float64] = np.stack(
-            [anchor.triangles[:, [0, 1, 2], :2], anchor.triangles[:, [1, 2, 0], :2]], axis=2
-        ).reshape(-1, 2, 2)
-        return edge_pairs
-
-    corners = np.concatenate(
-        [lower.triangles[:, :, :2].reshape(-1, 2), upper.triangles[:, :, :2].reshape(-1, 2)]
-    )
-    across = _edge_crossings(edges(lower), edges(upper))
-    inner = np.concatenate([corners, across])
+    around = outline_edges(polygons)
+    lower_corners, lower_edges = corners_and_edges(lower.triangles)
+    upper_corners, upper_edges = corners_and_edges(upper.triangles)
+    inner = np.concatenate([lower_corners, upper_corners, edge_crossings(lower_edges, upper_edges)])
     candidates = np.concatenate(
         [
             inner[points_in_region(inner, region)],
             np.concatenate(polygons),
-            _edge_crossings(edges(lower), region_edges),
-            _edge_crossings(edges(upper), region_edges),
+            edge_crossings(lower_edges, around),
+            edge_crossings(upper_edges, around),
         ]
     )
     gaps = upper.z(candidates) - lower.z(candidates)
