@@ -141,7 +141,8 @@ jobs:
           Move-Item "out\dist\Anticline-$env:VERSION-setup-win64.exe" release\
           foreach ($f in Get-ChildItem release -File) {
             $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
-            "$h *$($f.Name)" | Out-File -Encoding ascii "$($f.FullName).sha256"
+            # A Unix line end: with a Windows one, sha256sum -c looks for "name\r".
+            [IO.File]::WriteAllText("$($f.FullName).sha256", "$h *$($f.Name)`n")
           }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
