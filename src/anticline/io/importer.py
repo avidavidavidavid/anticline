@@ -13,7 +13,8 @@ Context:
     - each ``.npy`` header is checked (dtype, shape, file size) **before** loading, so a
       lying header cannot trigger a huge allocation; arrays load without pickle;
     - vertices must be finite and face indices inside the vertex range;
-    - body count and total triangles are capped here too;
+    - body count and total triangles are capped here too, before the arrays load;
+    - the arrays are read-only, since copies of a body share them;
     - names and messages are stripped of control characters and length-capped.
 
     The up-axis conversion (ADR-0004) happens in the worker; bodies come back Z-up.
@@ -25,6 +26,7 @@ import os
 import re
 import stat
 import tempfile
+import threading
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,13 +45,18 @@ from anticline.io.import_worker import (
     Manifest,
 )
 from anticline.io.step_mesh import CAD_SUFFIXES, TriMesh
-from anticline.io.worker_process import WorkerTimeoutError, run_contained, worker_command
+from anticline.io.worker_process import (
+    DEFAULT_MEMORY_LIMIT,
+    WorkerCancelledError,
+    WorkerTimeoutError,
+    run_contained,
+    worker_command,
+)
 
 SUPPORTED_SUFFIXES: Final = tuple(CAD_SUFFIXES) + MESH_SUFFIXES
 MAX_INPUT_BYTES: Final = 1 << 30
 """Largest file offered to the worker (1 GiB)."""
 MAX_BODIES: Final = 10_000
-MAX_VERTICES: Final = 3 * MAX_TRIANGLES
 MAX_NAME_CHARS: Final = 200
 MAX_WARNINGS: Final = 20
 DEFAULT_TIMEOUT_S: Final = 180.0
@@ -61,6 +68,14 @@ _REPARSE_POINT: Final = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
 class ModelImportError(Exception):
     """The file could not be imported; ``str()`` is a message safe to show the user."""
+
+
+class ImportTimeoutError(ModelImportError):
+    """The import took too long and was stopped."""
+
+
+class ImportCancelledError(ModelImportError):
+    """The import was stopped because ``cancel`` was set."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,9 +125,9 @@ def _checked_array_path(folder: Path, name: str) -> Path:
 
 
 def _load_array(
-    folder: Path, name: str, dtype: np.dtype[np.generic], columns: int | None
+    folder: Path, name: str, dtype: np.dtype[np.generic], columns: int | None, max_rows: int
 ) -> NDArray[np.generic]:
-    """Check the ``.npy`` header against expectations and the file size, then load."""
+    """Check the ``.npy`` header against expectations and the file size, then load it read-only."""
     path = _checked_array_path(folder, name)
     try:
         with path.open("rb") as f:
@@ -134,9 +149,10 @@ def _load_array(
         ):
             raise ModelImportError(f"the import worker's output {name} has the wrong shape {shape}")
         rows = int(shape[0])
-        if rows > MAX_VERTICES or size != header_end + rows * (columns or 1) * dtype.itemsize:
+        if rows > max_rows or size != header_end + rows * (columns or 1) * dtype.itemsize:
             raise ModelImportError(f"the import worker's output {name} is the wrong size")
         array = np.load(path, allow_pickle=False)
+        array.setflags(write=False)
     except (ValueError, OSError, MemoryError) as exc:
         raise ModelImportError(f"the import worker's output {name} is unreadable: {exc}") from exc
     result: NDArray[np.generic] = array
@@ -144,7 +160,10 @@ def _load_array(
 
 
 def read_worker_output(
-    folder: Path, source: Path, up_axis: Literal["Z", "Y"] = "Z"
+    folder: Path,
+    source: Path,
+    up_axis: Literal["Z", "Y"] = "Z",
+    max_triangles: int | None = None,
 ) -> ImportResult:
     """Validate and load what the worker wrote into ``folder``.
 
@@ -152,6 +171,7 @@ def read_worker_output(
         folder: The worker's output folder.
         source: The imported file (for the result and messages).
         up_axis: The up axis the parent asked for (not trusted from the manifest).
+        max_triangles: Most triangles to accept; None for ``MAX_TRIANGLES``.
 
     Raises:
         ModelImportError: If the manifest or any array is missing or malformed, or the
@@ -165,6 +185,7 @@ def read_worker_output(
         raise ModelImportError(
             f"the import worker returned no usable result ({exc.message})"
         ) from exc
+    most = MAX_TRIANGLES if max_triangles is None else max_triangles
     if manifest.schema_version != MANIFEST_SCHEMA_VERSION:
         raise ModelImportError("the import worker returned an unexpected result version")
     if not manifest.bodies or len(manifest.bodies) > MAX_BODIES:
@@ -175,12 +196,12 @@ def read_worker_output(
     triangles = 0
     for record in manifest.bodies:
         name = clean_text(record.name) or source.stem
-        vertices = _load_array(folder, record.vertices, np.dtype(np.float64), 3)
-        faces = _load_array(folder, record.faces, np.dtype(np.int32), 3)
-        face_ids = _load_array(folder, record.face_ids, np.dtype(np.int32), None)
+        vertices = _load_array(folder, record.vertices, np.dtype(np.float64), 3, 3 * most)
+        faces = _load_array(folder, record.faces, np.dtype(np.int32), 3, 3 * most)
+        face_ids = _load_array(folder, record.face_ids, np.dtype(np.int32), None, 3 * most)
         triangles += len(faces)
-        if triangles > MAX_TRIANGLES:
-            raise ModelImportError(f"the file has more than {MAX_TRIANGLES} triangles")
+        if triangles > most:
+            raise ModelImportError(f"the file has more than {most} triangles")
         if len(faces) == 0 or len(face_ids) != len(faces):
             raise ModelImportError(f"body {name!r} has no triangles or mismatched face ids")
         if not np.all(np.isfinite(vertices)):
@@ -217,7 +238,13 @@ def _worker_error(folder: Path) -> str | None:
 
 
 def import_file(
-    path: Path, *, up_axis: Literal["Z", "Y"] = "Z", timeout_s: float = DEFAULT_TIMEOUT_S
+    path: Path,
+    *,
+    up_axis: Literal["Z", "Y"] = "Z",
+    timeout_s: float = DEFAULT_TIMEOUT_S,
+    memory_limit: int = DEFAULT_MEMORY_LIMIT,
+    max_triangles: int | None = None,
+    cancel: threading.Event | None = None,
 ) -> ImportResult:
     """Import a STEP, IGES, BREP, STL, OBJ or 3MF file.
 
@@ -225,14 +252,18 @@ def import_file(
         path: The file to import (untrusted).
         up_axis: "Z" (default) or "Y" for Y-up exports (ADR-0004).
         timeout_s: Longest the worker may run.
+        memory_limit: Most memory the worker may commit, bytes.
+        max_triangles: Most triangles to accept; None for ``MAX_TRIANGLES``.
+        cancel: Set it to stop the import early.
 
     Returns:
         The bodies, Z-up, in the file's own frame (placement is the caller's job).
 
     Raises:
         ModelImportError: If the file is unsupported, too large, the worker fails, runs
-            out of memory or time, or its output is invalid. The message is safe to
-            show the user.
+            out of memory or time (``ImportTimeoutError``) or is cancelled
+            (``ImportCancelledError``), or its output is invalid. The message is safe
+            to show the user.
     """
     label = clean_text(path.name, 120) or "file"
     if path.suffix.lower() not in SUPPORTED_SUFFIXES:
@@ -252,9 +283,17 @@ def import_file(
         folder = Path(tmp)
         command = worker_command("anticline.io.import_worker", [str(source), str(folder), up_axis])
         try:
-            result = run_contained(command, cwd=folder, timeout_s=timeout_s)
+            result = run_contained(
+                command,
+                cwd=folder,
+                timeout_s=timeout_s,
+                memory_limit=memory_limit,
+                cancel=cancel,
+            )
+        except WorkerCancelledError as exc:
+            raise ImportCancelledError(f"{label}: the import was stopped") from exc
         except WorkerTimeoutError as exc:
-            raise ModelImportError(
+            raise ImportTimeoutError(
                 f"{label}: import took longer than {timeout_s:g} s and was stopped"
             ) from exc
         except (OSError, ValueError) as exc:
@@ -275,4 +314,4 @@ def import_file(
             raise ModelImportError(
                 f"{label}: the import worker stopped (code {code}, possibly out of memory): {tail}"
             )
-        return read_worker_output(folder, source, up_axis)
+        return read_worker_output(folder, source, up_axis, max_triangles)
