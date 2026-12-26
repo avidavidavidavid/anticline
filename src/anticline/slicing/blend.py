@@ -35,7 +35,7 @@ from numpy.typing import ArrayLike, NDArray
 from anticline.slicing.anchor_clip import points_in_region
 from anticline.slicing.field import Layer
 from anticline.slicing.geometry import Region
-from anticline.slicing.overlay import edge_crossings
+from anticline.slicing.overlay import corners_and_edges, edge_crossings, outline_edges
 from anticline.slicing.surface import AnchorSurface
 
 EPS_MM: Final = 1e-9
@@ -314,15 +314,10 @@ def anchor_range(anchor: AnchorSurface, region: Region) -> tuple[float, float]:
     polygons = region.polygons()
     if not polygons:
         raise BlendError("the part has no footprint to blend over")
-    corners = anchor.triangles[:, :, :2].reshape(-1, 2)
+    corners, edges = corners_and_edges(anchor.triangles)
     inside = corners[points_in_region(corners, region)]
-    outline = np.concatenate(polygons)
-    region_edges = np.concatenate([np.stack([p, np.roll(p, -1, axis=0)], axis=1) for p in polygons])
-    anchor_edges = np.stack(
-        [anchor.triangles[:, [0, 1, 2], :2], anchor.triangles[:, [1, 2, 0], :2]], axis=2
-    ).reshape(-1, 2, 2)
-    crossings = edge_crossings(anchor_edges, region_edges)
-    heights = anchor.z(np.concatenate([inside, outline, crossings]))
+    crossings = edge_crossings(edges, outline_edges(polygons))
+    heights = anchor.z(np.concatenate([inside, *polygons, crossings]))
     if not np.isfinite(heights).any():
         raise BlendError("the anchor doesn't cover the part")
     return float(np.nanmin(heights)), float(np.nanmax(heights))

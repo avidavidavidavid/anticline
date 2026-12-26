@@ -70,6 +70,38 @@ def _runs(counts: NDArray[np.int64]) -> tuple[NDArray[np.int64], NDArray[np.int6
     return owner, local
 
 
+def corners_and_edges(
+    triangles: NDArray[np.float64],
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """The corners and edges of a triangle mesh seen from above, each listed once.
+
+    Args:
+        triangles: float64 (m, 3, 2 or more), mm; anything past XY is ignored.
+
+    Returns:
+        (corners (v, 2), edges as (start, end) points (e, 2, 2)), mm.
+
+    Context:
+        Triangle by triangle, a corner comes up about six times and an inner edge
+        twice, which made four times as many crossings to look up when two meshes are
+        laid over each other.
+    """
+    xy = triangles[:, :, :2].reshape(-1, 2)
+    _, first, corner = np.unique(xy[:, 0] + 1j * xy[:, 1], return_index=True, return_inverse=True)
+    corner = corner.reshape(-1, 3)
+    ends = np.stack([corner, corner[:, [1, 2, 0]]], axis=2).reshape(-1, 2)
+    ends.sort(axis=1)
+    _, chosen = np.unique(ends[:, 0] * len(first) + ends[:, 1], return_index=True)
+    corners = xy[first]
+    edges: NDArray[np.float64] = corners[ends[chosen]]
+    return corners, edges
+
+
+def outline_edges(polygons: list[NDArray[np.float64]]) -> NDArray[np.float64]:
+    """The edges of closed polygons (n, 2) as (start, end) points, float64 (e, 2, 2), mm."""
+    return np.concatenate([np.stack([p, np.roll(p, -1, axis=0)], axis=1) for p in polygons])
+
+
 def edge_crossings(a: NDArray[np.float64], b: NDArray[np.float64]) -> NDArray[np.float64]:
     """Points where segments ``a`` (p, 2, 2) cross segments ``b`` (q, 2, 2), mm.
 
