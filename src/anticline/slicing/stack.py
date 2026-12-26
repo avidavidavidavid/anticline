@@ -47,7 +47,6 @@ from anticline.slicing.blend import (
     Level,
     OffsetLevel,
     ZoneSurface,
-    _edge_crossings,
     anchor_range,
     size_above,
     size_blend,
@@ -55,6 +54,7 @@ from anticline.slicing.blend import (
 )
 from anticline.slicing.field import Layer
 from anticline.slicing.geometry import Region
+from anticline.slicing.overlay import edge_crossings
 from anticline.slicing.surface import AnchorSurface
 
 ABOVE_MM: Final = 1e-3
@@ -187,14 +187,14 @@ def difference_range(
     corners = np.concatenate(
         [lower.triangles[:, :, :2].reshape(-1, 2), upper.triangles[:, :, :2].reshape(-1, 2)]
     )
-    across = _edge_crossings(edges(lower), edges(upper))
+    across = edge_crossings(edges(lower), edges(upper))
     inner = np.concatenate([corners, across])
     candidates = np.concatenate(
         [
             inner[points_in_region(inner, region)],
             np.concatenate(polygons),
-            _edge_crossings(edges(lower), region_edges),
-            _edge_crossings(edges(upper), region_edges),
+            edge_crossings(edges(lower), region_edges),
+            edge_crossings(edges(upper), region_edges),
         ]
     )
     gaps = upper.z(candidates) - lower.z(candidates)

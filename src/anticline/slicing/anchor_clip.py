@@ -31,6 +31,7 @@ from numpy.typing import NDArray
 
 from anticline.model.body import Body, Role
 from anticline.slicing.geometry import GeometryError, Region, Solid
+from anticline.slicing.overlay import points_in_polygon
 
 SPAN_TOLERANCE_SHARE: Final = 0.005
 """Uncovered share of a part's outline still accepted (tessellation), 0..1."""
@@ -153,25 +154,12 @@ def _sub_centroids(n: int) -> NDArray[np.float64]:
 
 
 def points_in_region(points: NDArray[np.float64], region: Region) -> NDArray[np.bool_]:
-    """Even-odd point-in-region test for points (k, 2), mm; vectorized over edges.
-
-    Complexity:
-        O(k × edges) memory and time.
-    """
+    """Even-odd point-in-region test for points (k, 2), mm (``points_in_polygon``)."""
     inside = np.zeros(len(points), dtype=bool)
     if len(points) == 0:
         return inside
     for polygon in region.polygons():
-        a = polygon
-        b = np.roll(polygon, -1, axis=0)
-        x, y = points[:, 0:1], points[:, 1:2]
-        crosses = (a[None, :, 1] > y) != (b[None, :, 1] > y)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            x_at = a[None, :, 0] + (y - a[None, :, 1]) * (b[None, :, 0] - a[None, :, 0]) / (
-                b[None, :, 1] - a[None, :, 1]
-            )
-        flips = crosses & (x < x_at)
-        inside ^= (flips.sum(axis=1) % 2).astype(bool)
+        inside ^= points_in_polygon(points, polygon)
     return inside
 
 
