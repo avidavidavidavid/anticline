@@ -1,6 +1,6 @@
 [project]
 name = "anticline"
-version = "0.1.0b2"
+version = "0.1.0b3"
 description = "Non-planar slicer for 3D printing built on layer fields: layers blend from flat to user-defined anchor surfaces."
 readme = "README.md"
 license = "AGPL-3.0-or-later"
