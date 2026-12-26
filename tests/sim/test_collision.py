@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from unittest import mock
 
 import msgspec
 import numpy as np
@@ -18,8 +19,10 @@ from anticline.machine.configfile import builtin_machine_configs
 from anticline.model.project import Plate
 from anticline.sim import collision
 from anticline.sim.collision import (
+    FIRST_LEVEL_STEP_MM,
     MAX_LEVELS,
     MIN_LEVEL_STEP_MM,
+    TOLERANCE_MM,
     _cone_dilation,
     _layer_order,
     _window,
@@ -867,3 +870,223 @@ def test_check_print_caches_a_bounds_failure(a1: MachineConfig, check_counter: l
     assert not first.ok
     assert check_print(path, a1) is first
     assert check_counter == []
+
+
+# ------------------------------------------------- coarse height steps first (2026-12-26)
+
+
+@settings(max_examples=40, deadline=None)
+@given(
+    data=st.data(),
+    ny=st.integers(1, 20),
+    nx=st.integers(1, 20),
+    cell=st.sampled_from([0.2, 0.5, 1.0]),
+    z_floor=st.sampled_from([0.0, 1.0]),
+    rod=st.sampled_from([25.0, 3.0]),
+    count=st.sampled_from([3, 100]),
+)
+def test_coarse_dilation_is_never_below_the_exact_or_the_fine_one(
+    data: st.DataObject,
+    ny: int,
+    nx: int,
+    cell: float,
+    z_floor: float,
+    rod: float,
+    count: int,
+) -> None:
+    """With fewer than MAX_LEVELS heights, coarse G >= fine G >= exact G (rounding up)."""
+    cone = ClearanceCone(12.0, 0.5, 0.2, rod)
+    field = Heightfield(0.0, 0.0, cell, np.zeros((ny, nx), dtype=np.float32))
+    pool = data.draw(
+        st.lists(
+            st.one_of(
+                st.just(0.0), st.floats(0.05000000074505806, 10.0, width=32, allow_subnormal=False)
+            ),
+            min_size=1,
+            max_size=count,
+        ),
+        label="pool",
+    )
+    flat = data.draw(
+        st.lists(st.sampled_from(pool), min_size=ny * nx, max_size=ny * nx), label="cells"
+    )
+    field.heights[:] = np.array(flat, dtype=np.float32).reshape(ny, nx)
+    assert np.unique(field.heights).size < MAX_LEVELS
+    tan_a = math.tan(math.radians(cone.relief_angle_deg))
+    coarse = _cone_dilation(field, cone, tan_a, z_floor, None, FIRST_LEVEL_STEP_MM)
+    fine = _cone_dilation(field, cone, tan_a, z_floor)
+    exact = _brute_force(field, cone, z_floor)
+    no_material = np.isneginf(exact)
+    assert np.all(np.isneginf(coarse[no_material]))
+    real = ~no_material
+    assert np.all(coarse[real] >= exact[real] - 1e-6)
+    assert np.all(coarse[real] >= fine[real] - 1e-6)
+    assert np.all(coarse[real] <= exact[real] + FIRST_LEVEL_STEP_MM + 1e-6)
+
+
+def test_the_coarse_step_is_coarser_than_the_fine_one() -> None:
+    assert FIRST_LEVEL_STEP_MM > MIN_LEVEL_STEP_MM > 0.0
+
+
+class Scene:
+    """Material printed as layer 0, then the moves of layer 1 to be checked against it."""
+
+    def __init__(self, path: Toolpath, cell: float) -> None:
+        self.path = path
+        self.cell = cell
+
+
+def _scene(seed: int, *, levels: str, cell: float) -> Scene:
+    """A random small scene.
+
+    ``levels``: "few" (heights in multiples of 0.2 mm, under 30 distinct), "many" (over
+    MAX_LEVELS distinct heights) or "tall" (some material above the gantry height).
+    """
+    rng = np.random.default_rng(seed)
+    b = ToolpathBuilder()
+    size = 12.0
+    beads = {"few": 12, "many": 3 * MAX_LEVELS, "tall": 10}[levels]
+    for k in range(beads):
+        x, y = rng.uniform(0.0, size, 2)
+        angle = rng.uniform(0.0, 2.0 * math.pi)
+        length = rng.uniform(0.3, 4.0)
+        if levels == "few":
+            z = 0.2 * float(rng.integers(1, 30))
+        elif levels == "many":
+            z = float(rng.uniform(0.2, 8.0))
+        else:
+            z = float(rng.uniform(0.2, 12.0) if k < 8 else rng.uniform(26.0, 32.0))
+        end = [x + length * math.cos(angle), y + length * math.sin(angle), z]
+        b.extrude(
+            [[x, y, z], end],
+            width=float(rng.uniform(0.4, 1.0)),
+            height=0.2,
+            feed=50,
+            feature=Feature.OUTER_WALL,
+            layer=0.0,
+        )
+    top = {"few": 6.0, "many": 8.0, "tall": 12.0}[levels]
+    for _ in range(int(rng.integers(2, 6))):
+        pts = np.column_stack(
+            [
+                rng.uniform(-3.0, size + 3.0, 4),
+                rng.uniform(-3.0, size + 3.0, 4),
+                rng.uniform(0.1, top + 1.0, 4),
+            ]
+        )
+        if rng.random() < 0.5:
+            b.travel_to(pts, feed=100, layer=1.0)
+        else:
+            b.extrude(pts, width=0.42, height=0.2, feed=50, feature=Feature.OUTER_WALL, layer=1.0)
+    return Scene(b.build(), cell)
+
+
+def _truly_colliding_rows(scene: Scene, cone: ClearanceCone) -> set[int]:
+    """Rows ending a layer-1 move that hits layer 0 by more than the tolerance, the slow way.
+
+    Every cell of the height map is looked at for every sample of the move, with no height
+    banding and no windows: G(x) = max_y [H(y) - C(|x - y|)] against the nozzle's z.
+    """
+    path = scene.path
+    grids: list[Heightfield] = []
+    real_covering = Heightfield.covering
+
+    def spy(lo: NDArray[np.float64], hi: NDArray[np.float64], cell: float) -> Heightfield:
+        field = real_covering(lo, hi, cell)
+        grids.append(field)
+        return field
+
+    with mock.patch.object(Heightfield, "covering", staticmethod(spy)):
+        check_collisions(path, cone, cell=scene.cell)
+    own = grids[0]
+    # The same grid as the check's, filled with layer 0 only.
+    field = Heightfield(own.x0, own.y0, own.cell, np.zeros_like(own.heights))
+    layer = np.nan_to_num(path.layer.astype(np.float64), nan=0.0)
+    first = np.flatnonzero(layer[1:] == 0.0)
+    printing = first[path.extruding[first]]
+    field.deposit(
+        path.pos[printing], path.pos[printing + 1], path.width[printing + 1].astype(np.float64)
+    )
+    ny, nx = field.shape
+    iy, ix = np.mgrid[0:ny, 0:nx]
+    material = field.heights > 0.0
+    my, mx, mh = iy[material], ix[material], field.heights[material].astype(np.float64)
+    rows: set[int] = set()
+    step = field.cell / 2.0
+    for k in np.flatnonzero(layer[1:] == 1.0):
+        start, end = path.pos[k], path.pos[k + 1]
+        if np.linalg.norm((end - start)[:2]) < 1e-6 and end[2] > start[2]:
+            continue  # a straight-up lift can't hit what its start point doesn't
+        n = max(math.ceil(float(np.linalg.norm((end - start)[:2])) / step) + 1, 2)
+        t = np.linspace(0.0, 1.0, n)[:, None]
+        for point in start + (end - start) * t:
+            cy, cx = field.cell_of(point[None, :2])
+            dist_x = (mx - int(cx[0])) * field.cell
+            dist_y = (my - int(cy[0])) * field.cell
+            excess = float(np.max(mh - cone.height_at(dist_x, dist_y))) - float(point[2])
+            if excess > TOLERANCE_MM + 1e-6:
+                rows.add(int(k) + 1)
+                break
+    return rows
+
+
+@settings(max_examples=15, deadline=None)
+@given(seed=st.integers(0, 10_000), cell=st.sampled_from([0.2, 0.5]))
+def test_no_true_collision_is_missed_with_few_heights(seed: int, cell: float) -> None:
+    cone = ClearanceCone(12.0, 0.5, 0.2, 25.0)
+    scene = _scene(seed, levels="few", cell=cell)
+    truth = _truly_colliding_rows(scene, cone)
+    reported = _violating_rows(check_collisions(scene.path, cone, cell=cell))
+    assert truth <= reported
+
+
+@pytest.mark.slow
+@settings(max_examples=12, deadline=None)
+@given(seed=st.integers(0, 10_000))
+def test_no_true_collision_is_missed_with_more_levels_than_the_maximum(seed: int) -> None:
+    cone = ClearanceCone(12.0, 0.5, 0.2, 25.0)
+    scene = _scene(seed, levels="many", cell=0.5)
+    # Many bands: they are thinned, which may only over-estimate.
+    assert np.unique(np.round(scene.path.pos[:, 2], 4)).size > MAX_LEVELS
+    truth = _truly_colliding_rows(scene, cone)
+    reported = _violating_rows(check_collisions(scene.path, cone, cell=0.5))
+    assert truth <= reported
+
+
+@pytest.mark.slow
+@settings(max_examples=12, deadline=None)
+@given(seed=st.integers(0, 10_000))
+def test_no_true_collision_is_missed_when_material_reaches_the_gantry(seed: int) -> None:
+    cone = ClearanceCone(12.0, 0.5, 0.2, 25.0)
+    scene = _scene(seed, levels="tall", cell=1.0)
+    truth = _truly_colliding_rows(scene, cone)
+    reported = _violating_rows(check_collisions(scene.path, cone, cell=1.0))
+    assert truth <= reported
+
+
+@pytest.mark.slow
+def test_the_scenes_do_contain_collisions() -> None:
+    """The safety properties above are not vacuous: most scenes have something to catch."""
+    cone = ClearanceCone(12.0, 0.5, 0.2, 25.0)
+    found = sum(
+        bool(_truly_colliding_rows(_scene(seed, levels="few", cell=0.5), cone))
+        for seed in range(20)
+    )
+    assert found >= 10
+    for kind, cell in (("many", 0.5), ("tall", 1.0)):
+        hits = sum(
+            bool(_truly_colliding_rows(_scene(seed, levels=kind, cell=cell), cone))
+            for seed in range(8)
+        )
+        assert hits >= 3, kind
+
+
+@settings(max_examples=15, deadline=None)
+@given(seed=st.integers(0, 10_000), cell=st.sampled_from([0.2, 0.5]))
+def test_reports_are_the_same_without_the_coarse_pass(seed: int, cell: float) -> None:
+    cone = ClearanceCone(12.0, 0.5, 0.2, 25.0)
+    scene = _scene(seed, levels="few", cell=cell)
+    with_coarse = check_collisions(scene.path, cone, cell=cell)
+    with mock.patch.object(collision, "FIRST_LEVEL_STEP_MM", MIN_LEVEL_STEP_MM):
+        without = check_collisions(scene.path, cone, cell=cell)
+    assert with_coarse == without

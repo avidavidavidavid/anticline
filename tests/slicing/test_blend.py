@@ -16,6 +16,10 @@ from anticline.slicing.blend import (
     BlendedField,
     BlendError,
     BlendSurface,
+    FlatLevel,
+    Level,
+    OffsetLevel,
+    ZoneSurface,
     anchor_range,
     is_single_plane,
     size_above,
@@ -406,3 +410,107 @@ def test_too_close_message_explains_the_height_range() -> None:
     assert "10.36 to 40.28 mm" in message
     assert "at least 374 layers" in message
     assert "only 84 fit below its lowest point" in message
+
+
+# --- z_range and mid_range ---------------------------------------------------------------
+
+
+def _bumpy_anchor(heights: list[float]) -> AnchorSurface:
+    """A 3 x 3 grid of corners over x, y in 0..20 mm with the given 9 heights, 8 triangles."""
+    grid = np.array(heights, dtype=np.float64).reshape(3, 3)
+    tris = []
+    for i in range(2):
+        for j in range(2):
+            p = [
+                [10.0 * i, 10.0 * j, grid[i, j]],
+                [10.0 * (i + 1), 10.0 * j, grid[i + 1, j]],
+                [10.0 * (i + 1), 10.0 * (j + 1), grid[i + 1, j + 1]],
+                [10.0 * i, 10.0 * (j + 1), grid[i, j + 1]],
+            ]
+            tris += [[p[0], p[1], p[2]], [p[0], p[2], p[3]]]
+    return AnchorSurface.from_triangles(np.array(tris))
+
+
+_heights = st.lists(st.floats(0.0, 30.0), min_size=9, max_size=9)
+_over_anchor = st.lists(
+    st.tuples(st.floats(0.0, 20.0), st.floats(0.0, 20.0)), min_size=1, max_size=12
+).map(lambda pts: np.array(pts, dtype=np.float64))
+
+
+def test_flat_level_z_range_is_its_height_twice() -> None:
+    assert FlatLevel(3.5).z_range() == (3.5, 3.5)
+
+
+@settings(deadline=None, max_examples=50)
+@given(base=st.floats(0.0, 40.0), dz=st.floats(-20.0, 20.0))
+def test_offset_level_z_range_contains_its_heights(base: float, dz: float) -> None:
+    level = OffsetLevel(FlatLevel(base), dz)
+    low, high = level.z_range()
+    z = level.z(np.array([[1.0, 2.0], [3.0, 4.0]]))
+    assert low - 1e-9 <= float(z.min())
+    assert float(z.max()) <= high + 1e-9
+    assert low == pytest.approx(base + dz, abs=1e-9)
+
+
+@settings(deadline=None, max_examples=50)
+@given(heights=_heights, dz=st.floats(-20.0, 20.0), xy=_over_anchor)
+def test_offset_level_z_range_bounds_the_shifted_anchor(
+    heights: list[float], dz: float, xy: F64
+) -> None:
+    anchor = _bumpy_anchor(heights)
+    level = OffsetLevel(anchor, dz)
+    low, high = level.z_range()
+    z = level.z(xy)
+    assert np.all(z >= low - 1e-9)
+    assert np.all(z <= high + 1e-9)
+    assert (low, high) == pytest.approx((anchor.z_range()[0] + dz, anchor.z_range()[1] + dz))
+
+
+@settings(deadline=None, max_examples=60)
+@given(
+    a=_heights,
+    b=_heights,
+    count=st.integers(1, 12),
+    data=st.data(),
+    xy=_over_anchor,
+    dz=st.floats(-10.0, 10.0),
+)
+def test_zone_surface_mid_stays_within_mid_range(
+    a: list[float], b: list[float], count: int, data: st.DataObject, xy: F64, dz: float
+) -> None:
+    k = data.draw(st.integers(1, count))
+    options: list[Level] = [_bumpy_anchor(a), OffsetLevel(_bumpy_anchor(a), dz), FlatLevel(dz + 10)]
+    lower = data.draw(st.sampled_from(options))
+    zone = ZoneSurface(lower, _bumpy_anchor(b), k, count)
+    low, high = zone.mid_range()
+    mid = zone.mid(xy)
+    assert np.all(mid >= low - 1e-9)
+    assert np.all(mid <= high + 1e-9)
+
+
+@settings(deadline=None, max_examples=60)
+@given(
+    heights=_heights,
+    z0=st.floats(0.0, 30.0),
+    count=st.integers(1, 12),
+    data=st.data(),
+    xy=_over_anchor,
+)
+def test_blend_surface_mid_stays_within_mid_range(
+    heights: list[float], z0: float, count: int, data: st.DataObject, xy: F64
+) -> None:
+    k = data.draw(st.integers(1, count))
+    surf = BlendSurface(_bumpy_anchor(heights), z0, k, count)
+    low, high = surf.mid_range()
+    mid = surf.mid(xy)
+    assert low <= high + 1e-12
+    assert np.all(mid >= low - 1e-9)
+    assert np.all(mid <= high + 1e-9)
+
+
+def test_mid_range_exact_values_for_a_flat_zone_and_a_blend() -> None:
+    zone = ZoneSurface(FlatLevel(2.0), FlatLevel(4.0), 1, 4)  # mid at 1/8 of the way
+    assert zone.mid_range() == pytest.approx((2.25, 2.25), abs=1e-12)
+    anchor = _plane_anchor(0.1, 0.0, 4.0, 0, 10, 0, 10)  # z from 4 to 5
+    surf = BlendSurface(anchor, 2.0, 2, 4)  # fraction 3/8
+    assert surf.mid_range() == pytest.approx((2.0 + 0.375 * 2.0, 2.0 + 0.375 * 3.0), abs=1e-9)

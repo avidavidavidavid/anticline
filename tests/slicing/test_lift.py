@@ -379,3 +379,128 @@ def test_curved_lift_bulge_with_a_midpoint_vertex_is_followed() -> None:
     steps = np.abs(np.diff(heights))
     assert np.all(steps <= GAP_SPLIT_SHARE * np.minimum(heights[:-1], heights[1:]) + 1e-9)
     assert _is_subsequence(_xy((0, 0), (0.5, 0), (1, 0)), points[:, :2])
+
+
+# ------------------------------------------------------------------ many (several paths at once)
+
+
+def _equal_lifts(got: list[tuple[F64, F64]], want: list[tuple[F64, F64]]) -> None:
+    assert len(got) == len(want)
+    for (gp, gh), (wp, wh) in zip(got, want, strict=True):
+        assert np.array_equal(gp, wp)
+        assert np.array_equal(gh, wh)
+
+
+_path_points = st.tuples(st.floats(0.0, 30.0), st.floats(0.0, 30.0))
+_paths = st.lists(
+    st.lists(_path_points, min_size=1, max_size=6).map(lambda p: np.array(p, dtype=np.float64)),
+    max_size=6,
+)
+
+
+@settings(deadline=None, max_examples=80)
+@given(paths=_paths, chord=st.floats(0.2, 5.0))
+def test_many_equals_lifting_each_path_alone(paths: list[F64], chord: float) -> None:
+    lift = CurvedLift(TiltedSurface(), chord)
+    _equal_lifts(lift.many(paths), [lift(p) for p in paths])
+
+
+@settings(deadline=None, max_examples=40)
+@given(paths=_paths, chord=st.floats(0.3, 3.0))
+def test_many_equals_lifting_each_path_alone_on_a_bulging_surface(
+    paths: list[F64], chord: float
+) -> None:
+    lift = CurvedLift(BulgeSurface(7.0), chord)
+    got = lift.many(paths)
+    want = [lift(p) for p in paths]
+    assert len(got) == len(want)
+    for (gp, gh), (wp, wh) in zip(got, want, strict=True):
+        assert gp == pytest.approx(wp, abs=1e-12)
+        assert gh == pytest.approx(wh, abs=1e-12)
+        assert len(gp) == len(wp)
+
+
+@settings(deadline=None, max_examples=50)
+@given(
+    shared=_path_points,
+    others=st.lists(_path_points, min_size=2, max_size=4),
+    chord=st.floats(0.3, 4.0),
+)
+def test_many_paths_sharing_end_points(
+    shared: tuple[float, float], others: list[tuple[float, float]], chord: float
+) -> None:
+    # One path ends where the next begins (and a single-point path sits on that point).
+    a = np.array([others[0], shared])
+    b = np.array([shared, others[1]])
+    c = np.array([shared])
+    lift = CurvedLift(TiltedSurface(), chord)
+    _equal_lifts(lift.many([a, c, b]), [lift(a), lift(c), lift(b)])
+
+
+def test_many_of_nothing_is_an_empty_list() -> None:
+    assert CurvedLift(TiltedSurface(), 1.0).many([]) == []
+    assert FlatLift(1.0, 0.2).many([]) == []
+
+
+def test_many_single_point_paths_are_returned_as_they_are() -> None:
+    lift = CurvedLift(TiltedSurface(), 1.0)
+    out = lift.many([_xy((1, 2)), _xy((3, 4))])
+    assert [len(points) for points, _ in out] == [1, 1]
+    assert out[0][0][0, :2].tolist() == [1.0, 2.0]
+
+
+def test_many_a_bulge_at_the_end_of_one_path_adds_no_points_between_paths() -> None:
+    # Path 1 ends at x = 1, path 2 starts at x = 2: the gap swells between those points
+    # (gap(1.5) is far from the mean of the end gaps), but they are not one polyline.
+    surface = BulgeSurface(1.0)
+    first = _xy((0.0, 0.0), (1.0, 0.0))
+    second = _xy((2.0, 0.0), (3.0, 0.0))
+    lift = CurvedLift(surface, 10.0)
+    out = lift.many([first, second])
+    for (points, _), path in zip(out, [first, second], strict=True):
+        assert points[0, :2].tolist() == path[0].tolist()
+        assert points[-1, :2].tolist() == path[-1].tolist()
+        assert np.all((points[:, 0] >= path[0, 0]) & (points[:, 0] <= path[-1, 0]))
+    _equal_lifts(out, [lift(first), lift(second)])
+
+
+def test_many_no_segment_joins_one_paths_last_to_the_next_paths_first() -> None:
+    # Two distant single-segment paths with a long chord: nothing may be cut between them.
+    surface = TiltedSurface()
+    paths = [_xy((0, 0), (0.5, 0)), _xy((40, 0), (40.5, 0))]
+    out = CurvedLift(surface, 0.4).many(paths)
+    for points, _ in out:
+        assert np.all(points[:, 0] < 1.0) or np.all(points[:, 0] > 39.0)
+
+
+@settings(deadline=None, max_examples=60)
+@given(paths=_paths, chord=st.floats(0.2, 5.0))
+def test_many_property_keeps_vertices_short_pieces_and_exact_heights(
+    paths: list[F64], chord: float
+) -> None:
+    surface = TiltedSurface()
+    out = CurvedLift(surface, chord).many(paths)
+    assert len(out) == len(paths)
+    for path, (points, heights) in zip(paths, out, strict=True):
+        assert points.shape[1] == 3
+        assert len(points) == len(heights) >= len(path)
+        assert _is_subsequence(path, points[:, :2])
+        assert np.all(_chord_lengths(points[:, :2]) <= chord + 1e-9)
+        assert np.array_equal(heights, surface.gap(points[:, :2]))
+        assert np.array_equal(points[:, 2], surface.z(points[:, :2]))
+
+
+def test_many_raises_when_any_one_path_leaves_the_surface() -> None:
+    lift = CurvedLift(TiltedSurface(x_max=5.0), 1.0)
+    good = _xy((0, 0), (1, 0))
+    bad = _xy((4, 0), (6, 0))
+    for paths in ([good, bad], [bad, good], [good, good, _xy((7, 7))], [good, bad, good]):
+        with pytest.raises(OffSurfaceError):
+            lift.many(paths)
+
+
+def test_flat_lift_many_equals_each_alone() -> None:
+    lift = FlatLift(2.5, 0.2)
+    paths = [_xy((0, 0), (1, 1), (2, 0)), _xy((5, 5))]
+    _equal_lifts(lift.many(paths), [lift(p) for p in paths])
+    assert lift.many(paths)[1][0].tolist() == [[5.0, 5.0, 2.5]]
