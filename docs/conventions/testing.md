@@ -30,6 +30,7 @@
 | Benchmark | Median | Recorded |
 |---|---|---|
 | `test_bench_step_import` (10 mm cube STEP read) | 2.84 ms | 2026-12-05 |
+| `test_bench_slice_cylinder_through_two_joined_anchors` (40 mm cylinder, two generated anchors) | 2.93 s | 2026-12-26 |
 
 - A regression above 20% against the baseline fails review (PLAN §6.3). Update this table whenever a baseline legitimately changes.
 
