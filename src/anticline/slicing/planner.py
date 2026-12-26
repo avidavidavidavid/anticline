@@ -40,7 +40,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -1203,7 +1203,7 @@ def _plan_job(
     if layer.surface is None:
         lift, angle = FlatLift(layer.top_z, layer.thickness), parity
     else:
-        lift = _checked_lift(
+        lift = _CheckedLift(
             CurvedLift(layer.surface, settings.chord_length_mm),
             settings.min_layer_mm,
             settings.layer_height_mm,
@@ -1245,26 +1245,41 @@ def _height_function(layer: Layer) -> Callable[[NDArray[np.float64]], NDArray[np
     return lambda xy: np.full(len(xy), top)
 
 
-def _checked_lift(lift: CurvedLift, t_min: float, h: float) -> Lift:
+@dataclass(frozen=True, slots=True)
+class _CheckedLift:
     """``lift`` that also asserts the blend invariant t_min <= gap <= h (ADR-0010 §2).
 
     A violation is a bug in sizing, not a user error; it is reported rather than
     printed.
     """
 
-    def checked(xy: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    lift: CurvedLift
+    t_min: float
+    h: float
+
+    def __call__(self, xy: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """One polyline lifted and checked."""
+        return self.many([xy])[0]
+
+    def many(
+        self, paths: Sequence[NDArray[np.float64]]
+    ) -> list[tuple[NDArray[np.float64], NDArray[np.float64]]]:
+        """Several polylines lifted and checked.
+
+        Raises:
+            SliceError: If a path leaves the surface or a gap is out of range.
+        """
         try:
-            points, heights = lift(xy)
+            lifted = self.lift.many(paths)
         except OffSurfaceError as exc:
             raise SliceError(str(exc)) from exc
-        if heights.min() < t_min - GAP_CHECK_MM or heights.max() > h + GAP_CHECK_MM:
-            raise SliceError(
-                f"internal error: a blend layer is {heights.min():.3f} to "
-                f"{heights.max():.3f} mm thick, outside {t_min:.3f} to {h:.3f} mm"
-            )
-        return points, heights
-
-    return checked
+        for _points, heights in lifted:
+            if heights.min() < self.t_min - GAP_CHECK_MM or heights.max() > self.h + GAP_CHECK_MM:
+                raise SliceError(
+                    f"internal error: a blend layer is {heights.min():.3f} to "
+                    f"{heights.max():.3f} mm thick, outside {self.t_min:.3f} to {self.h:.3f} mm"
+                )
+        return lifted
 
 
 def _contour_angle(
@@ -1584,8 +1599,7 @@ def _plan_layer(
                 if position is None and paths
                 else (position[:2] if position is not None else np.zeros(2))
             )
-            for path in order_paths(paths, start_xy):
-                points, heights = lift(path)
+            for points, heights in lift.many(order_paths(paths, start_xy)):
                 _travel(builder, points[0], settings, label, z_of)
                 builder.extrude(
                     points,
@@ -1625,10 +1639,8 @@ def _emit_waves(
     here = builder.position
     start = here[:2] if here is not None else np.zeros(2)
     paths = [start_loop_near(line.points, start) if line.closed else line.points for line in lines]
-    for path in order_paths(paths, start):
-        if len(path) < 2:
-            continue
-        points, _heights = lift(path)
+    ordered = [path for path in order_paths(paths, start) if len(path) >= 2]
+    for points, _heights in lift.many(ordered):
         _travel(builder, points[0], settings, label, z_of)
         builder.extrude(
             points,
@@ -1714,8 +1726,7 @@ def _emit_support(
         (normal, Feature.SUPPORT, settings.support_speed_mm_s),
         (interface, Feature.SUPPORT_INTERFACE, settings.support_interface_speed_mm_s),
     ):
-        for path in order_paths(paths, start):
-            points, heights = lift(path)
+        for points, heights in lift.many(order_paths(paths, start)):
             _travel(builder, points[0], settings, label, z_of)
             builder.extrude(
                 points,

@@ -18,6 +18,7 @@ Context:
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final, Protocol
 
@@ -39,6 +40,12 @@ class Lift(Protocol):
         """(points float64 (m, 3), bead heights float64 (m,)), mm; m >= k."""
         ...
 
+    def many(
+        self, paths: Sequence[NDArray[np.float64]]
+    ) -> list[tuple[NDArray[np.float64], NDArray[np.float64]]]:
+        """The same for several polylines at once, which is much faster on a curved layer."""
+        ...
+
 
 @dataclass(frozen=True, slots=True)
 class FlatLift:
@@ -56,6 +63,12 @@ class FlatLift:
         """The polyline at height ``z``, unchanged in XY."""
         points = np.column_stack([xy, np.full(len(xy), self.z)])
         return points, np.full(len(xy), self.height)
+
+    def many(
+        self, paths: Sequence[NDArray[np.float64]]
+    ) -> list[tuple[NDArray[np.float64], NDArray[np.float64]]]:
+        """Each polyline at height ``z``."""
+        return [self(path) for path in paths]
 
 
 class OffSurfaceError(ValueError):
@@ -77,10 +90,27 @@ class CurvedLift:
     gap_share: float = GAP_SPLIT_SHARE
 
     def __call__(self, xy: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-        """The polyline split into chords, lifted onto the surface.
+        """The polyline split into chords, lifted onto the surface (see ``many``)."""
+        return self.many([xy])[0]
+
+    def many(
+        self, paths: Sequence[NDArray[np.float64]]
+    ) -> list[tuple[NDArray[np.float64], NDArray[np.float64]]]:
+        """Each polyline split into chords and lifted onto the surface.
+
+        Args:
+            paths: Flat polylines, float64 (k, 2) with k >= 1, mm.
+
+        Returns:
+            Per polyline what lifting it alone gives: (points, bead heights).
 
         Raises:
             OffSurfaceError: If a vertex lies where the surface isn't defined.
+
+        Context:
+            A layer has hundreds of short infill lines. Asking the surface for a few
+            points at a time spent most of the slicing time on call overhead, so all
+            the lines of one fill are lifted together (2026-12-26).
 
         Algorithm:
             Segment i of length L_i, with gaps g0 and g1 at its ends, is cut into
@@ -94,48 +124,50 @@ class CurvedLift:
             ``SPLIT_PASSES`` times. Then every vertex is lifted: z = S_k(x, y), bead
             height = gap(x, y).
 
+            A gap that was read once is kept, and a segment that didn't bulge isn't
+            looked at again until it is split.
+
         Invariants:
             The original vertices are kept, in order; no piece is longer than
             ``chord_mm``.
         """
-        points = xy
+        if not paths:
+            return []
+        points = np.concatenate(paths)
+        ends = np.cumsum([len(path) for path in paths]) - 1
+        joined = np.ones(len(points), dtype=bool)  # vertex i has a segment to vertex i + 1
+        joined[ends] = False
+        straight = ~joined  # that segment is known not to bulge
+        gaps = self.surface.gap(points)
         for _ in range(SPLIT_PASSES):
-            refined = densify(points, self.chord_mm, self.surface.gap(points), self.gap_share)
-            refined = _split_bulges(refined, self.surface, self.gap_share)
-            done = len(refined) == len(points)
-            points = refined
-            if done:
+            before = len(points)
+            pieces = _piece_counts(points, joined, self.chord_mm, gaps, self.gap_share)
+            if (pieces > 1).any():
+                points, owner, new = _cut(points, pieces)
+                gaps, joined = gaps[owner], joined[owner]
+                gaps[new] = self.surface.gap(points[new])
+                straight = straight[owner] & (pieces[owner] == 1)
+            check = np.flatnonzero(~straight)
+            middle = (points[check] + points[check + 1]) / 2.0
+            at_middle = self.surface.gap(middle)
+            g0, g1 = gaps[check], gaps[check + 1]
+            with np.errstate(invalid="ignore"):  # NaN counts as no bulge
+                bulge = np.abs(at_middle - (g0 + g1) / 2.0) > self.gap_share * np.minimum(g0, g1)
+            straight[check] = ~bulge
+            if bulge.any():
+                after = check[bulge] + 1
+                points = np.insert(points, after, middle[bulge], axis=0)
+                gaps = np.insert(gaps, after, at_middle[bulge])
+                joined = np.insert(joined, after, True)
+                straight = np.insert(straight, after, False)
+            if len(points) == before:
                 break
         z = self.surface.z(points)
-        heights = self.surface.gap(points)
-        if not (np.isfinite(z).all() and np.isfinite(heights).all()):
+        if not (np.isfinite(z).all() and np.isfinite(gaps).all()):
             raise OffSurfaceError("a path leaves the layer surface (anchor not under it)")
-        return np.column_stack([points, z]), heights
-
-
-def _split_bulges(
-    xy: NDArray[np.float64], surface: LayerSurface, gap_share: float
-) -> NDArray[np.float64]:
-    """Add the midpoint of every segment whose gap bulges away from a straight line.
-
-    A segment bulges when the gap at its midpoint differs from the mean of its end
-    gaps by more than ``gap_share`` of the smaller end gap (NaN counts as no bulge).
-    """
-    if len(xy) < 2:
-        return xy
-    ends = surface.gap(xy)
-    middle = (xy[:-1] + xy[1:]) / 2.0
-    at_middle = surface.gap(middle)
-    with np.errstate(invalid="ignore"):
-        bulge = np.abs(at_middle - (ends[:-1] + ends[1:]) / 2.0) > gap_share * np.minimum(
-            ends[:-1], ends[1:]
-        )
-    if not bulge.any():
-        return xy
-    order = np.concatenate([np.arange(len(xy)), np.flatnonzero(bulge) + 0.5])
-    stacked = np.concatenate([xy, middle[bulge]])
-    result: NDArray[np.float64] = stacked[np.argsort(order, kind="stable")]
-    return result
+        lifted = np.column_stack([points, z])
+        cuts = np.flatnonzero(~joined)[:-1] + 1
+        return list(zip(np.split(lifted, cuts), np.split(gaps, cuts), strict=True))
 
 
 def densify(
@@ -156,22 +188,53 @@ def densify(
     Returns:
         float64 (m, 2) with the original vertices and the new ones between them.
     """
-    if len(xy) < 2:
-        return np.asarray(xy, dtype=np.float64).copy()
+    points = np.array(xy, dtype=np.float64)
+    if len(points) < 2:
+        return points
+    joined = np.ones(len(points), dtype=bool)
+    joined[-1] = False
+    return _cut(points, _piece_counts(points, joined, chord_mm, gaps, gap_share))[0]
+
+
+def _piece_counts(
+    points: NDArray[np.float64],
+    joined: NDArray[np.bool_],
+    chord_mm: float,
+    gaps: NDArray[np.float64],
+    gap_share: float,
+) -> NDArray[np.int64]:
+    """Into how many equal pieces the segment after each vertex is cut (see ``densify``).
+
+    ``joined`` (k,) says which vertices have a segment to the next one; the others
+    (the last vertex of each polyline) get 1.
+    """
     if not math.isfinite(chord_mm) or chord_mm <= 0.0:
         raise ValueError(f"chord length must be positive, got {chord_mm!r}")
-    start, end = xy[:-1], xy[1:]
-    length = np.linalg.norm(end - start, axis=1)
-    by_length = np.ceil(length / chord_mm)
-    g0, g1 = gaps[:-1], gaps[1:]
+    pieces = np.ones(len(points), dtype=np.int64)
+    first = np.flatnonzero(joined)
+    by_length = np.ceil(np.linalg.norm(points[first + 1] - points[first], axis=1) / chord_mm)
+    g0, g1 = gaps[first], gaps[first + 1]
     with np.errstate(divide="ignore", invalid="ignore"):
         by_gap = np.ceil(np.abs(g1 - g0) / (gap_share * np.minimum(g0, g1)))
     by_gap = np.where(np.isfinite(by_gap), by_gap, 1.0)
-    pieces = np.maximum(1, np.maximum(by_length, by_gap)).astype(np.int64)
-    # Each segment contributes its start plus (pieces - 1) points inside it.
-    segment = np.repeat(np.arange(len(pieces)), pieces)
-    step = np.arange(int(pieces.sum())) - np.repeat(np.cumsum(pieces) - pieces, pieces)
-    t = (step / pieces[segment])[:, None]
-    inner = start[segment] + t * (end[segment] - start[segment])
-    result: NDArray[np.float64] = np.vstack([inner, xy[-1:]])
-    return result
+    pieces[first] = np.maximum(1, np.maximum(by_length, by_gap)).astype(np.int64)
+    return pieces
+
+
+def _cut(
+    points: NDArray[np.float64], pieces: NDArray[np.int64]
+) -> tuple[NDArray[np.float64], NDArray[np.int64], NDArray[np.bool_]]:
+    """Cut the segment after vertex i into ``pieces[i]`` equal pieces.
+
+    Returns:
+        (points (m, 2), for each the vertex whose segment it lies on (m,), whether it
+        is new (m,)). The original vertices are returned exactly as they were.
+    """
+    owner = np.repeat(np.arange(len(pieces)), pieces)
+    step = np.arange(len(owner)) - np.repeat(np.cumsum(pieces) - pieces, pieces)
+    new = step > 0
+    result = points[owner]
+    on, start = owner[new], result[new]
+    t = (step[new] / pieces[on])[:, None]
+    result[new] = start + t * (points[on + 1] - start)
+    return result, owner, new
