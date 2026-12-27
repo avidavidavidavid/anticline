@@ -1190,9 +1190,9 @@ def _check_extension(extension: Extension, anchor_name: str, slope_limit_deg: fl
     limit = 90.0 if slope_limit_deg is None else slope_limit_deg
     if extension.max_slope_deg > limit:
         raise SliceError(
-            f"continuing the anchor {anchor_name} across the part would need a slope of "
-            f"{extension.max_slope_deg:.1f} deg, steeper than {limit:g} deg; the part reaches "
-            "too far past its anchor too close to it"
+            f"beside the anchor ({anchor_name}), the layers would have to slope "
+            f"{extension.max_slope_deg:.1f} deg to reach the rest of the part, steeper than "
+            f"{limit:g} deg; try a flatter anchor, or one that covers more of the part"
         )
 
 

@@ -16,7 +16,9 @@ from hypothesis import strategies as st
 from numpy.typing import NDArray
 
 from anticline.slicing.extension import (
+    EXTRA_HEIGHT_MM,
     Extension,
+    _extra_heights,
     _fade_length,
     _spread,
     best_fit_plane,
@@ -580,3 +582,163 @@ def test_fade_length_never_below_fade() -> None:
 def test_fade_length_empty_rise() -> None:
     plane = np.array([0.05, 0.0, 0.0])
     assert _fade_length(np.array([]), plane, 11.5, 10.0) == 10.0
+
+
+# ------------------------------------------------------------------ _extra_heights
+
+LIMIT_DEG = 11.5
+LIMIT = math.tan(math.radians(LIMIT_DEG))
+
+
+def _strip(xs: list[float], zs: list[float], width: float = 10.0) -> F64:
+    """Triangles (m, 3, 3) of a strip 0 <= y <= width whose height depends on x only.
+
+    ``xs`` and ``zs`` give the profile; each interval is one cell of two triangles.
+    """
+    tris: list[list[list[float]]] = []
+    for x0, x1, z0, z1 in zip(xs[:-1], xs[1:], zs[:-1], zs[1:], strict=True):
+        a, b = [x0, 0.0, z0], [x1, 0.0, z1]
+        c, d = [x1, width, z1], [x0, width, z0]
+        tris += [[a, b, c], [a, c, d]]
+    return np.array(tris, dtype=np.float64)
+
+
+def _ramp_profile(
+    run: float, slope_deg: float, pieces: int, below: float, above: float
+) -> tuple[list[float], list[float]]:
+    """Profile (xs, zs): ``below`` rise per mm before, a ramp of ``run`` mm in ``pieces``
+    equal steps, then ``above`` rise per mm. The ramp starts at x = 0, z = 0."""
+    rise = math.tan(math.radians(slope_deg))
+    xs = [-5.0] + [run * k / pieces for k in range(pieces + 1)] + [run + 5.0]
+    zs = [-5.0 * below] + [rise * run * k / pieces for k in range(pieces + 1)]
+    zs.append(zs[-1] + 5.0 * above)
+    return xs, zs
+
+
+def _ramp_triangles(tris: F64, run: float) -> F64:
+    """The triangles of ``tris`` lying within the ramp 0 <= x <= run."""
+    x = tris[:, :, 0]
+    return tris[(x.min(axis=1) >= -1e-9) & (x.max(axis=1) <= run + 1e-9)]
+
+
+@pytest.mark.parametrize("slope_deg", [20.0, 35.0, 60.0])
+@pytest.mark.parametrize("run", [0.05, 0.3, 2.0])
+@pytest.mark.parametrize("surround", ["flat", "at_limit"])
+def test_extra_heights_uniform_ramp(slope_deg: float, run: float, surround: str) -> None:
+    """A steep ramp reads 2/3 to 1 of run * (tan(slope) - tan(limit))."""
+    side = 0.0 if surround == "flat" else LIMIT
+    xs, zs = _ramp_profile(run, slope_deg, 1, side, side)
+    tris = _strip(xs, zs)
+    surface = AnchorSurface.from_triangles(tris)
+    ramp = _ramp_triangles(tris, run)
+    assert len(ramp) == 2
+    expected = run * (math.tan(math.radians(slope_deg)) - LIMIT)
+    got = _extra_heights(surface, ramp, LIMIT_DEG)
+    assert got.shape == (2,)
+    assert (got <= expected + 1e-9).all()
+    assert (got >= 2.0 / 3.0 * expected - 1e-9).all()
+
+
+def test_extra_heights_adds_up_across_small_triangles() -> None:
+    """Twenty 0.1 mm steps up one slope: each triangle reads the whole patch, not 0.1 mm."""
+    run, slope_deg, pieces = 2.0, 40.0, 20
+    xs, zs = _ramp_profile(run, slope_deg, pieces, 0.0, 0.0)
+    tris = _strip(xs, zs)
+    surface = AnchorSurface.from_triangles(tris)
+    ramp = _ramp_triangles(tris, run)
+    assert len(ramp) == 2 * pieces
+    whole = run * (math.tan(math.radians(slope_deg)) - LIMIT)
+    one = (run / pieces) * (math.tan(math.radians(slope_deg)) - LIMIT)
+    got = _extra_heights(surface, ramp, LIMIT_DEG)
+    assert (got <= whole + 1e-9).all()
+    # Away from the ends the patch is longer than the probe reach: a good share of it.
+    middle = got[len(got) // 2 - 2 : len(got) // 2 + 2]
+    assert (middle >= 2.0 / 3.0 * whole - 1e-9).all()
+    assert (middle > 5.0 * one).all()
+
+
+def test_extra_heights_needle_reads_its_width_not_its_length() -> None:
+    """A 10 mm long, 5 micron wide steep needle raises the surface by microns only."""
+    width, length, slope_deg = 0.005, 10.0, 60.0
+    rise = math.tan(math.radians(slope_deg))
+    needle = np.array([[[0.0, 0.0, 0.0], [width, 0.0, rise * width], [0.0, length, 0.0]]])
+    surface = AnchorSurface.from_triangles(needle)
+    expected = width * (rise - LIMIT)
+    got = _extra_heights(surface, needle, LIMIT_DEG)
+    assert got.shape == (1,)
+    assert got[0] <= expected + 1e-9
+    assert got[0] >= 2.0 / 3.0 * expected - 1e-9
+    assert got[0] < EXTRA_HEIGHT_MM / 5.0
+
+
+def test_extra_heights_needle_with_neighbours_stays_small() -> None:
+    """The same needle set in a flat sheet is still microns, however long it is."""
+    width, length = 0.005, 10.0
+    rise = math.tan(math.radians(60.0))
+    needle = np.array([[[0.0, 0.0, 0.0], [width, 0.0, rise * width], [0.0, length, 0.0]]])
+    sheet = np.array(
+        [
+            [[-5.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, length, 0.0]],
+            [[-5.0, 0.0, 0.0], [0.0, length, 0.0], [-5.0, length, 0.0]],
+            [[width, 0.0, rise * width], [5.0, 0.0, rise * width], [0.0, length, 0.0]],
+        ]
+    )
+    surface = AnchorSurface.from_triangles(np.concatenate([needle, sheet]))
+    got = _extra_heights(surface, needle, LIMIT_DEG)
+    assert got[0] < EXTRA_HEIGHT_MM
+
+
+def test_extra_heights_no_triangles_is_empty() -> None:
+    surface = AnchorSurface.from_triangles(_strip([0.0, 1.0], [0.0, 0.0]))
+    got = _extra_heights(surface, np.zeros((0, 3, 3)), LIMIT_DEG)
+    assert got.shape == (0,)
+
+
+@pytest.mark.parametrize("slope_deg", [LIMIT_DEG, 15.0, 70.0])
+def test_extra_heights_are_never_negative(slope_deg: float) -> None:
+    xs, zs = _ramp_profile(1.0, slope_deg, 4, 0.0, LIMIT)
+    tris = _strip(xs, zs)
+    surface = AnchorSurface.from_triangles(tris)
+    got = _extra_heights(surface, _ramp_triangles(tris, 1.0), LIMIT_DEG)
+    assert (got >= 0.0).all()
+
+
+# ------------------------------------------------------------------ extend_anchor: specks
+
+
+def _spiked_anchor(scale: float) -> tuple[AnchorSurface, Region, Region]:
+    """Flat square anchor (0.4 * scale mm, 20 cells) with one edge vertex raised.
+
+    The raised vertex (0.01 * scale mm) next to its neighbours 0.02 * scale mm away is a
+    26.6 degree notch; its extension triangles are steep but raise the surface by
+    about 0.01 * scale - 0.2 * 0.02 * scale mm, so the filter's verdict depends on scale.
+    """
+    cells = 20
+    height = np.zeros((cells + 1, cells + 1))
+    height[cells // 2, 0] = 0.01 * scale
+    anchor = AnchorSurface.from_triangles(_grid(0.0, 0.0, 0.4 * scale, cells, height))
+    outline = Region.from_polygons([_square(0.0, 0.0, 0.4 * scale)])
+    shadow = Region.from_polygons([_square(0.0, 0.0, 0.4 * scale, 2.0 * scale)])
+    return anchor, outline, shadow
+
+
+def test_tiny_steep_notch_is_ignored_with_a_slope_limit() -> None:
+    anchor, outline, shadow = _spiked_anchor(1.0)
+    limited = extend_anchor(anchor, outline, shadow, slope_limit_deg=LIMIT_DEG)
+    plain = extend_anchor(anchor, outline, shadow)
+    assert plain.max_slope_deg > 20.0  # the notch really is steep
+    assert limited.max_slope_deg <= LIMIT_DEG
+    # Only the report changes, never the surface.
+    assert np.array_equal(limited.surface.triangles, plain.surface.triangles)
+    assert limited.added_area_mm2 == plain.added_area_mm2
+
+
+def test_same_notch_scaled_up_still_reports_the_steep_slope() -> None:
+    anchor, outline, shadow = _spiked_anchor(20.0)
+    limited = extend_anchor(anchor, outline, shadow, slope_limit_deg=LIMIT_DEG)
+    plain = extend_anchor(anchor, outline, shadow)
+    # Extra height is about 0.2 - 0.2 * 0.4 = 0.12 mm here, well over EXTRA_HEIGHT_MM.
+    assert 2.0 * EXTRA_HEIGHT_MM < 0.12
+    assert limited.max_slope_deg > LIMIT_DEG + 10.0
+    assert limited.max_slope_deg == pytest.approx(plain.max_slope_deg, abs=1e-6)
+    assert np.array_equal(limited.surface.triangles, plain.surface.triangles)

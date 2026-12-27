@@ -18,6 +18,7 @@ from anticline.model.placement import drop_to_plate, set_rotation
 from anticline.model.project import Plate
 from anticline.settings.catalog import BUILTIN_CATALOG
 from anticline.sim.collision import check_print
+from anticline.slicing import extension
 from anticline.slicing.field import PlanarField
 from anticline.slicing.planner import SliceError, SliceResult, SliceSettings, slice_plate
 from anticline.toolpath.ir import Feature, Toolpath
@@ -534,3 +535,126 @@ def test_a_tilted_cube_with_its_top_as_anchor_slices(
 def test_nothing_to_print_is_refused() -> None:
     with pytest.raises(SliceError, match="nothing to print"):
         _slice()
+
+
+# ------------------------------------------------------------------ jagged picks (ADR-0011)
+
+
+def _rounded_slab(seed: int) -> tuple[Body, int]:
+    """A 24 mm slab with a 3 mm rounded top edge, as an irregular mesh without face ids.
+
+    The top tilts 3 degrees along y. Its rim is a quarter circle, finely and unevenly
+    triangulated (the vertices of the grid are jittered), as on a scanned or
+    sculpted STL. Walls and base are plain. Returns (body, a triangle on the flat top).
+    """
+    width, radius, z0, tilt = 24.0, 3.0, 6.0, math.tan(math.radians(3.0))
+    rng = np.random.default_rng(seed)
+
+    def axis() -> F64:
+        """Grid lines: random ones across each rim, a few across the middle."""
+        rim = np.concatenate([[0.0], np.sort(rng.uniform(0.0, radius, 12)), [radius]])
+        middle = np.linspace(radius, width - radius, 5)[1:-1]
+        return np.concatenate([rim, middle, width - rim[::-1][1:]])
+
+    xs, ys = axis(), axis()
+    nx, ny = len(xs), len(ys)
+    gx, gy = np.meshgrid(xs, ys, indexing="ij")
+    for i in range(1, nx - 1):
+        for j in range(1, ny - 1):  # jitter inner vertices only; the rim stays on the outline
+            gx[i, j] += rng.uniform(-1.0, 1.0) * 0.35 * min(xs[i] - xs[i - 1], xs[i + 1] - xs[i])
+            gy[i, j] += rng.uniform(-1.0, 1.0) * 0.35 * min(ys[j] - ys[j - 1], ys[j + 1] - ys[j])
+    out_x = np.maximum(np.maximum(radius - gx, gx - (width - radius)), 0.0)
+    out_y = np.maximum(np.maximum(radius - gy, gy - (width - radius)), 0.0)
+    reach = np.minimum(np.hypot(out_x, out_y), radius)  # distance into the rim, mm
+    gz = z0 - radius + np.sqrt(radius**2 - reach**2) + tilt * gy
+    top = np.column_stack([gx.ravel(), gy.ravel(), gz.ravel()])
+
+    def vertex(i: int, j: int) -> int:
+        return i * ny + j
+
+    faces: list[list[int]] = []
+    for i in range(nx - 1):
+        for j in range(ny - 1):
+            a, b, c, d = vertex(i, j), vertex(i + 1, j), vertex(i + 1, j + 1), vertex(i, j + 1)
+            faces += [[a, b, c], [a, c, d]] if rng.random() < 0.5 else [[a, b, d], [b, c, d]]
+    n_top = len(faces)
+    ring = (
+        [vertex(i, 0) for i in range(nx - 1)]
+        + [vertex(nx - 1, j) for j in range(ny - 1)]
+        + [vertex(i, ny - 1) for i in range(nx - 1, 0, -1)]
+        + [vertex(0, j) for j in range(ny - 1, 0, -1)]
+    )
+    foot = top[ring].copy()
+    foot[:, 2] = 0.0
+    centre = np.array([[width / 2, width / 2, 0.0]])
+    vertices = np.vstack([top, foot, centre])
+    first_foot, hub, n = len(top), len(top) + len(ring), len(ring)
+    for k in range(n):
+        a, b = ring[k], ring[(k + 1) % n]
+        a2, b2 = first_foot + k, first_foot + (k + 1) % n
+        faces += [[a, a2, b2], [a, b2, b], [hub, b2, a2]]  # wall, wall, base
+    mesh = TriMesh(vertices, np.array(faces, dtype=np.int32))
+    body = body_from_mesh("slab", "rounded slab", mesh)
+    centroids = vertices[mesh.faces[:n_top]].mean(axis=1)
+    seed_tri = int(np.argmin(np.hypot(centroids[:, 0] - 12.0, centroids[:, 1] - 12.0)))
+    return body, seed_tri
+
+
+def test_jagged_grown_pick_slices_but_would_fail_without_the_extra_height_filter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression (Benchy cabin roof, 2026-12-27): specks in a jagged pick's edge.
+
+    The grown pick ends partway round the rounded rim. The extension fills the notches
+    of its edge with microscopic triangles of any slope; they must not refuse the slice.
+    Without the filter (``EXTRA_HEIGHT_MM`` = 0) the very same slice is refused, which
+    shows that the mesh reproduces the bug.
+    """
+    body, seed_tri = _rounded_slab(0)
+    body = toggle_anchor_face(body, seed_tri, max_slope_deg=SLOPE_LIMIT_DEG)
+    assert 50 < len(body.anchor_triangles) < len(body.mesh.faces) // 2  # the top, not the rim
+    settings = SliceSettings(layer_height_mm=0.4, initial_layer_height_mm=0.4)
+    result = _slice(body, settings=settings)
+    assert result.layer_count > 10
+    with monkeypatch.context() as patch:
+        patch.setattr(extension, "EXTRA_HEIGHT_MM", 0.0)
+        with pytest.raises(SliceError, match="beside the anchor"):
+            _slice(body, settings=settings)
+
+
+def _box_part(height: float) -> Body:
+    """A 20 x 20 mm box part, ``height`` mm tall, with no anchor."""
+    vertices = np.array(
+        [[x, y, z] for z in (0.0, height) for y in (0.0, 20.0) for x in (0.0, 20.0)],
+        dtype=np.float64,
+    )
+    faces = np.array(
+        [[0, 2, 3], [0, 3, 1], [4, 5, 7], [4, 7, 6], [0, 1, 5], [0, 5, 4],
+         [2, 6, 7], [2, 7, 3], [0, 4, 6], [0, 6, 2], [1, 3, 7], [1, 7, 5]],
+        dtype=np.int32,
+    )  # fmt: skip
+    return body_from_mesh("box", "box", TriMesh(vertices, faces))
+
+
+def _stepped_anchor(gap: float, low: float, high: float) -> Body:
+    """A free anchor of two flat rectangles, ``gap`` mm apart, at ``low`` (left) and ``high``."""
+    mid = 10.0
+    vertices = np.array(
+        [[2, 2, low], [mid - gap / 2, 2, low], [mid - gap / 2, 18, low], [2, 18, low],
+         [mid + gap / 2, 2, high], [18, 2, high], [18, 18, high], [mid + gap / 2, 18, high]],
+        dtype=np.float64,
+    )  # fmt: skip
+    faces = np.array([[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]], dtype=np.int32)
+    return body_from_mesh(
+        "step", "stepped anchor", TriMesh(vertices, faces), kind=BodyKind.SURFACE, role=Role.ANCHOR
+    )
+
+
+def test_a_really_steep_extension_is_still_refused() -> None:
+    """Two flat rectangles 5 mm apart in height with a 0.5 mm gap: the gap is a 84 degree step."""
+    settings = SliceSettings(layer_height_mm=0.4, initial_layer_height_mm=0.4)
+    with pytest.raises(SliceError, match="beside the anchor") as info:
+        _slice(_box_part(60.0), _stepped_anchor(0.5, 20.0, 25.0), settings=settings)
+    message = str(info.value)
+    assert "steeper than 11.5 deg" in message
+    assert "rest of the part" in message
