@@ -32,7 +32,14 @@ Context:
     face exactly (owner: what's in a hole is cut by the same layers).
 
     The caller checks the extension's slope against the toolhead limit, like the
-    anchor's own.
+    anchor's own. A too-steep spot counts only if it also raises the layer
+    noticeably (``EXTRA_HEIGHT_MM``). A pick grown up to the slope limit
+    (``model.anchors.grow_region``) has a jagged edge, and the extension fills its
+    notches with specks a few thousandths of a millimetre wide. Their slope can be
+    anything, but the toolhead can't tell them from a surface at the limit (Benchy
+    cabin roof on the A1 mini: 13.4 degrees, 0.002 mm of extra height; owner's
+    regression test, 2026-12-27). The export gate (``sim.collision``) still
+    measures every move of the finished toolpath.
 """
 
 from __future__ import annotations
@@ -65,6 +72,14 @@ MIN_AREA_MM2: Final = 1e-6
 SLIVER_MM2: Final = 1e-3
 """Extension triangles smaller than this (seen from above) are triangulation slivers
 along split edges; their slope is not meaningful and is not reported."""
+EXTRA_HEIGHT_MM: Final = 0.05
+"""A too-steep spot of the extension counts only if it raises the surface by more than
+this over one that stays at the slope limit (``_extra_heights``), mm. Checked on grown
+picks of real parts (2026-12-27): specks along a pick's edge add at most 0.04 mm, and
+no slice with only those failed the gate's slope check on the A1 mini; steep patches
+that did fail it add 0.16 mm and more."""
+PROBE_MM: Final = tuple(0.05 * 1.5**k for k in range(16))
+"""Distances up and down the slope at which ``_extra_heights`` looks, mm (to 22 mm)."""
 SLOPE_SHARE: Final = 0.95
 """The easing to flat may use at most this share of the slope headroom below the limit."""
 EDGE_CHUNK: Final = 1 << 20
@@ -78,8 +93,9 @@ class Extension:
     Attributes:
         surface: The anchor plus the extension, as one height function.
         added_area_mm2: Area the extension covers (0 if the anchor covered it all).
-        max_slope_deg: Steepest extension triangle, degrees (0 if none; slivers
-            excluded).
+        max_slope_deg: Steepest extension triangle, degrees (0 if none). Excluded are
+            slivers and, given a slope limit, triangles above it that add no more
+            than ``EXTRA_HEIGHT_MM``.
     """
 
     surface: AnchorSurface
@@ -116,7 +132,8 @@ def extend_anchor(
         at the same points along the shared edge), and triangulated (manifold3d,
         edges kept). Heights are trend plus
         detail (module doc, ``_vertex_heights``). The triangles are added to the
-        anchor's own in a new ``AnchorSurface``.
+        anchor's own in a new ``AnchorSurface``. Too-steep triangles that hardly
+        raise it are then left out of the reported slope (``_extra_heights``).
 
     Complexity:
         One sparse solve in the free vertices, plus vertex-to-outline distances in
@@ -135,6 +152,10 @@ def extend_anchor(
     triangles = np.concatenate([points[faces], heights[faces][:, :, None]], axis=2)
     slopes = _slopes_deg(triangles)
     combined = AnchorSurface.from_triangles(np.concatenate([anchor.triangles, triangles]))
+    if slope_limit_deg is not None:
+        steep = np.flatnonzero(slopes > slope_limit_deg)  # NaN (slivers) compares False
+        extra = _extra_heights(combined, triangles[steep], slope_limit_deg)
+        slopes[steep[extra <= EXTRA_HEIGHT_MM]] = math.nan
     max_slope = float(np.nanmax(slopes)) if np.isfinite(slopes).any() else 0.0
     return Extension(combined, uncovered.area, max_slope)
 
@@ -369,3 +390,55 @@ def _slopes_deg(triangles: NDArray[np.float64]) -> NDArray[np.float64]:
     slopes: NDArray[np.float64] = np.degrees(np.arccos(np.clip(nz, 0.0, 1.0)))
     slopes[np.abs(normal[:, 2]) / 2.0 < SLIVER_MM2] = math.nan
     return slopes
+
+
+def _extra_heights(
+    surface: AnchorSurface, triangles: NDArray[np.float64], slope_limit_deg: float
+) -> NDArray[np.float64]:
+    """How far too-steep triangles raise a surface above one at the slope limit, mm.
+
+    Context:
+        The toolhead clears a surface that never rises faster than the limit. Where
+        it does rise faster, what matters is by how much height, not the angle: that
+        is how deep a toolhead shaped exactly to the limit would dig in there.
+
+    Args:
+        surface: The whole surface (anchor and extension), so neighbouring steep
+            triangles add up.
+        triangles: The too-steep triangles, float64 (k, 3, 3), mm; none vertical.
+        slope_limit_deg: The toolhead's slope limit, degrees.
+
+    Returns:
+        float64 (k,), each >= 0.
+
+    Algorithm:
+        With L = tan(limit), the extra height between a low point p and a high point
+        q is z(q) - z(p) - L·|q - p|. Each triangle takes the larger of two values:
+        - its own: the longest chord along its uphill direction u (twice the area
+          over the width across u) times its gradient beyond L;
+        - through its centroid c, along u: the largest of z(c + a·u) - z(c) - L·a
+          plus the largest of z(c) - z(c - b·u) - L·b, over a and b in ``PROBE_MM``
+          (0 included; points off the surface are ignored). The distances grow by
+          half each time, so an even patch reads at least two thirds of its value.
+
+    Complexity:
+        2 · len(``PROBE_MM``) surface lookups of k points.
+    """
+    if len(triangles) == 0:
+        return np.zeros(0)
+    normal = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
+    gradient = -normal[:, :2] / normal[:, 2:3]
+    steepness = np.linalg.norm(gradient, axis=1)
+    uphill = gradient / steepness[:, None]
+    limit = math.tan(math.radians(slope_limit_deg))
+    side = np.column_stack([-uphill[:, 1], uphill[:, 0]])
+    across = np.ptp(np.einsum("tki,ti->tk", triangles[:, :, :2], side), axis=1)
+    own = np.abs(normal[:, 2]) / across * (steepness - limit)
+    centre = triangles.mean(axis=1)
+    above, below = np.zeros(len(triangles)), np.zeros(len(triangles))
+    for reach in PROBE_MM:
+        up = surface.z(centre[:, :2] + reach * uphill) - centre[:, 2] - limit * reach
+        down = centre[:, 2] - surface.z(centre[:, :2] - reach * uphill) - limit * reach
+        above, below = np.fmax(above, up), np.fmax(below, down)  # fmax skips NaN
+    extra: NDArray[np.float64] = np.maximum(own, above + below)
+    return extra

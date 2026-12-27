@@ -41,6 +41,10 @@
   - the owner's case, the orientation cube tilted 3°, 9° and 10° with its L-shaped top (around the corner notch) as anchor, slices with every gap in [0.12, 0.20] mm, the top layer on the tilted face, and the export gate passed;
   - the notch floor alone as anchor (a quarter of the part) slices too;
   - the roof is unchanged, since its anchor covers everything.
+- **Slope check refined (2026-12-27, bug fix):** a too-steep triangle counts only if it raises the surface by more than 0.05 mm over one at the limit (`_extra_heights`).
+  - A pick that grows up to the slope limit ends partway round a rounded edge. Its outline is jagged there, and the extension fills the notches with specks a few thousandths of a millimetre wide, at any slope. One of them refused the whole Benchy cabin roof on the A1 mini (13.4° reported, 0.002 mm of extra height).
+  - On grown picks of real parts, such specks added at most 0.04 mm. Patches that also failed the export gate's slope check on the A1 mini added 0.16 mm or more.
+  - The export gate is unchanged: it still measures every move.
 - **Revisit when:**
   - real partial anchors arrive, such as a Benchy roof (PLAN §2.3), which may want a biharmonic extension;
   - prints show the fade length matters.
