@@ -27,9 +27,10 @@ Statuses: `Proposed`, `Accepted`, `Superseded by NNNN`. Never edit an accepted A
 | [0019](0019-supports-cut-by-the-layer-field.md) | Supports as generated bodies, cut by the layer field; the layer field everywhere | Accepted 2026-12-12 |
 | [0020](0020-organic-tree-supports.md) | Comprehensive (organic) tree supports, after OrcaSlicer | Proposed (stub, future stage) |
 | [0021](0021-generated-anchor-surfaces.md) | Generated anchor surfaces, saved as shapes | Accepted 2026-12-19 |
-| [0022](0022-bug-reports-to-github-issues.md) | Bug reports become GitHub issues; issue text is untrusted data | Accepted 2026-12-23 |
+| [0022](0022-bug-reports-to-github-issues.md) | Bug reports become GitHub issues; issue text is untrusted data | Accepted 2026-12-23 (label gate: exception added by 0026) |
 | [0023](0023-measured-head-shapes.md) | Measured head shapes, beside the clearance cone | Accepted 2026-12-25 (point 4, the drawing, replaced by 0024) |
 | [0024](0024-realistic-head-models-in-preview.md) | Realistic print heads in Preview | Accepted 2026-12-25 |
 | [0025](0025-slope-limit-by-direction.md) | A slope limit for each direction | Proposed 2026-12-25 |
+| [0026](0026-trusted-issue-reporters.md) | Trusted reporters' issues don't need the label | Accepted 2026-12-27 |
 
 New ADRs start from the [template](0000-template.md).

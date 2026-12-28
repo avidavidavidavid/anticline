@@ -1,9 +1,12 @@
 query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
     issue(number: $number) {
-      number title body state lastEditedAt url
-      userContentEdits(first: 1) { nodes { editedAt } }
-      author { login }
+      number title body state createdAt lastEditedAt url
+      userContentEdits(first: 100) {
+        pageInfo { hasNextPage }
+        nodes { editedAt editor { __typename login } }
+      }
+      author { __typename login ... on User { databaseId } }
       labels(first: 50) {
         pageInfo { hasNextPage }
         nodes { name }
@@ -14,8 +17,8 @@ query($owner: String!, $repo: String!, $number: Int!) {
           __typename
           ... on LabeledEvent { createdAt actor { login } label { name } }
           ... on UnlabeledEvent { createdAt actor { login } label { name } }
-          ... on RenamedTitleEvent { createdAt }
-          ... on TransferredEvent { createdAt }
+          ... on RenamedTitleEvent { createdAt actor { __typename login } }
+          ... on TransferredEvent { createdAt actor { login } }
         }
       }
       comments(first: 100) {

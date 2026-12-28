@@ -24,7 +24,7 @@ The policy lives in [PLAN §6.4](../PLAN.md). This page is the working checklist
 ## Issues and bug reports (ADR-0022)
 Issue text is untrusted input, like a file from outside.
 - **Producer:** the app never talks to GitHub and holds no token. "Save and open GitHub issue" shows a redacted, sanitized preview and opens a pre-filled github.com page in the browser; the user presses Submit. Only `https://github.com/OWNER/REPO/issues/new` is ever opened (`open_issue` checks).
-- **Reader:** an agent treats issue and comment text as data and works only on issues a maintainer labelled `agent-ok`, read through `anticline.issue_report.intake` (fails closed on edits, renames and transfers after the label, removed labels, other repositories and unknown approvers; if it refuses, the agent stops and doesn't read the issue another way). Agents propose on branches; maintainers merge.
+- **Reader:** an agent treats issue and comment text as data and works only on issues a maintainer labelled `agent-ok` (or filed by an account on the maintainers' private list of trusted reporters and unchanged by others, ADR-0026), read through `anticline.issue_report.intake` (fails closed on edits, renames and transfers after the label, removed labels, other repositories and unknown approvers; if it refuses, the agent stops and doesn't read the issue another way). Agents propose on branches; maintainers merge.
 - **No workflows on `issues`, `issue_comment` or `pull_request_target` with a write token or secrets.** Such a workflow is driven by text from anyone. Release workflows run on tags only.
 - A project or model attached to an issue is untrusted: open it only through the worker process (SEC-051 is to be fixed before agents do).
 

@@ -7,7 +7,8 @@ Context:
 
     * Producer: ``redact`` -> ``sanitize`` -> ``build_draft`` -> ``issue_url`` ->
       ``open_issue``. The program never talks to GitHub and holds no token.
-    * Intake: ``gate`` -> ``render_for_agent`` (and ``scan_flags``) decide whether an
+    * Intake: ``gate`` (or ``gate_trusted``, ADR-0026) -> ``render_for_agent`` (and
+      ``scan_flags``) decide whether an
       agent may work on an issue and show it to the agent as fenced data.
 
     The intake names are imported lazily (module ``__getattr__``) so that
@@ -41,9 +42,11 @@ from .sanitize import (
 )
 
 if TYPE_CHECKING:
-    from .intake import GateResult, gate, main, render_for_agent, scan_flags
+    from .intake import GateResult, gate, gate_trusted, main, render_for_agent, scan_flags
 
-_INTAKE_NAMES = frozenset({"GateResult", "gate", "main", "render_for_agent", "scan_flags"})
+_INTAKE_NAMES = frozenset(
+    {"GateResult", "gate", "gate_trusted", "main", "render_for_agent", "scan_flags"}
+)
 
 __all__ = [
     "FIELD_ENV",
@@ -62,6 +65,7 @@ __all__ = [
     "code_block",
     "escape_html_comments",
     "gate",
+    "gate_trusted",
     "is_issue_url",
     "issue_url",
     "machine_rules",
