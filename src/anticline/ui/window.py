@@ -597,6 +597,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self._job: concurrent.futures.Future[Any] | None = None
         self._job_done: Callable[[Any], None] | None = None
         self._job_cancel = threading.Event()
+        # The running slice (it is then also ``_job``) and the plate it is for. A slice
+        # the user stopped may need a moment to notice; the window doesn't wait for it,
+        # but the next slice does (``_let_go_of_slice``).
+        self._slicing: Project | None = None
+        self._ending_slice: concurrent.futures.Future[Any] | None = None
         self._job_timer = QtCore.QTimer(self)
         self._job_timer.setInterval(100)
         self._job_timer.timeout.connect(self._poll_job)
@@ -885,7 +890,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def refresh_project(self) -> None:
         """Push the current project and selection into the viewport, list and card."""
-        if self._slice is not None and self._sliced_project is not self.project:
+        stopped = self._slicing is not None and self._slicing is not self.project
+        if stopped or (self._slice is not None and self._sliced_project is not self.project):
             self._drop_slice()  # the plate changed: the toolpath no longer matches it
         bodies = self.project.plate.bodies
         self._prune_selection({b.id for b in bodies})
@@ -925,6 +931,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.placement_view.show_body(
                 self.project.plate.body(self.selected_id), self._slope_limit_deg()
             )
+        if stopped:
+            self.viewport.set_info([f"{SLICE_STOPPED} The plate changed."])
 
     def commit(self, project: Project) -> None:
         """Make ``project`` current (recorded for undo) and redraw."""
@@ -1034,11 +1042,7 @@ class MainWindow(QtWidgets.QMainWindow):
         job, done = self._job, self._job_done
         if job is None or done is None or not job.done():
             return
-        self._job_timer.stop()
-        self._job, self._job_done = None, None
-        QtWidgets.QApplication.restoreOverrideCursor()
-        self.top_bar.mark.set_busy(False)
-        self.viewport.set_stop_link(False)
+        self._end_job()
         log.debug("job finished after %.2f s", time.perf_counter() - self._job_started)
         try:
             result = job.result()
@@ -1049,10 +1053,49 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         done(result)
 
+    def _end_job(self) -> None:
+        """Forget the current job and clear every sign of it: cursor, logo, stop link."""
+        self._job_timer.stop()
+        self._job, self._job_done, self._slicing = None, None, None
+        QtWidgets.QApplication.restoreOverrideCursor()
+        self.top_bar.mark.set_busy(False)
+        self.viewport.set_stop_link(False)
+
+    def _let_go_of_slice(self) -> bool:
+        """Stop the running slice, if there is one, and free the window at once.
+
+        Context:
+            Issue #3: slicing only notices a stop between its steps, and planning
+            supports took a minute on a laptop, with the logo still moving and
+            "Stopping…" on screen. The result isn't wanted any more, so nobody has
+            to wait for it: the thread ends by itself and its result is dropped. The
+            next slice starts only after it has ended (``slice_now``), so two never
+            compete for memory.
+
+        Returns:
+            True if a slice was running.
+        """
+        job, started = self._job, self._job_started
+        if self._slicing is None or job is None:
+            return False
+        self._job_cancel.set()
+        self._ending_slice = job
+        self._end_job()
+
+        def ended(future: concurrent.futures.Future[Any]) -> None:  # on the slicing thread
+            error = future.exception()
+            log.debug("stopped slice ended after %.2f s", time.perf_counter() - started)
+            if error is not None:
+                log.error("a stopped slice failed", exc_info=error)
+
+        job.add_done_callback(ended)
+        return True
+
     def _escape(self) -> None:
-        """Esc: leave lay flat or anchor picking, and stop opening a project."""
+        """Esc: leave lay flat or anchor picking, stop a slice or opening a project."""
         self.arm_lay_flat(False)
         self.arm_anchor_face(False)
+        self._stop_slicing()
         self._job_cancel.set()
 
     def _replace_sources(self, sources: Mapping[str, Path], names: Mapping[str, str]) -> None:
@@ -1946,12 +1989,18 @@ class MainWindow(QtWidgets.QMainWindow):
         self.printer.set_summary(entry_for(self._startup.system, self._machine_id).name)
 
     def _machine_changed(self, index: int) -> None:
+        """Switch to another printer; a slice, finished or running, was for the old one."""
+        stopped = self._slicing is not None
+        self._drop_slice()
         self._machine_id = str(self.machine_combo.itemData(index))
         self._refresh_machine_fields()
         machine = self._current_machine()
         self.viewport.set_machine(machine, plate_label(machine))
         if self._toolhead_loaded:
             self._show_toolhead_for(machine)  # its head and clearance cone, not the last one's
+        self.refresh_project()  # the slope limit and the info card depend on the printer
+        if stopped:
+            self.viewport.set_info([f"{SLICE_STOPPED} The printer changed."])
 
     def _show_toolhead_for(self, machine: MachineConfig) -> None:
         """Give the viewport ``machine``'s head graphic and clearance cone.
@@ -2157,8 +2206,11 @@ class MainWindow(QtWidgets.QMainWindow):
         started = time.perf_counter()
         # The job's own cancel event: "[stop slicing]" sets it (_stop_slicing).
         cancel = threading.Event()
+        previous, self._ending_slice = self._ending_slice, None
 
         def job() -> tuple[SliceResult, SafetyReport, PrintEstimate | None] | str:
+            if previous is not None:  # a stopped slice that hasn't noticed yet
+                concurrent.futures.wait([previous])
             outcome = _slice_and_check(project.plate, settings, machine, cancel)
             if isinstance(outcome, str):
                 return outcome
@@ -2177,6 +2229,7 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         if started_job:
             self._job_cancel = cancel
+            self._slicing = project
             self.viewport.set_stop_link(True)
 
     def _maybe_celebrate(self, project: Project) -> None:
@@ -2195,17 +2248,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self._save_prefs(extensions={**self._prefs.extensions, CELEBRATED_KEY: True})
 
     def _stop_slicing(self) -> None:
-        """The "[stop slicing]" link was clicked: ask the slice to stop (owner, 2026-12-06).
-
-        Slicing checks between parts and layers, so it ends within a layer's work;
-        a single large geometry step still finishes first.
-        """
-        if self._job is None:
+        """The "[stop slicing]" link was clicked: stop the slice (owner, 2026-12-06)."""
+        if not self._let_go_of_slice():
             return
         log.info("slicing stopped by the user")
-        self._job_cancel.set()
-        self.viewport.set_stop_link(False)
-        self.viewport.set_info(["Stopping\u2026"])
+        self.refresh_project()
+        self.viewport.set_info([SLICE_STOPPED])
 
     def _sliced(
         self,
@@ -2338,7 +2386,14 @@ class MainWindow(QtWidgets.QMainWindow):
         )
 
     def _drop_slice(self) -> None:
-        """Forget the toolpath (the plate or settings changed since slicing)."""
+        """Forget the toolpath: the plate, a setting or the printer changed since slicing.
+
+        A slice that is still running is stopped too, because its result would no longer
+        match what is on screen.
+        """
+        if self._let_go_of_slice():
+            log.info("slicing stopped: the plate, a setting or the printer changed")
+            self.viewport.set_info([f"{SLICE_STOPPED} The settings changed."])
         if self._slice is None:
             return
         self._slice, self._sliced_project = None, None
