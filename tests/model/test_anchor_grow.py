@@ -7,7 +7,7 @@ import math
 
 import numpy as np
 import pytest
-from hypothesis import assume, given, settings
+from hypothesis import given, settings
 from hypothesis import strategies as st
 from numpy.typing import NDArray
 
@@ -171,16 +171,19 @@ def test_a_dome_is_not_followed_with_a_tiny_neighbour_angle() -> None:
 
 @settings(deadline=None, max_examples=25)
 @given(
-    a=st.floats(0.5, 40.0),
-    b=st.floats(0.5, 40.0),
+    above=st.floats(0.0, 30.0),
+    more=st.floats(0.0, 30.0),
     triangle=st.integers(0, 2 * 40 * 40 - 1),
 )
-def test_lowering_the_spread_never_grows_the_region(a: float, b: float, triangle: int) -> None:
+def test_lowering_the_spread_never_grows_the_region(
+    above: float, more: float, triangle: int
+) -> None:
     body = _dome()
-    low, high = sorted((a, b))
     # A seed steeper than the lower limit picks its exact flat region instead
-    # (grow_region's documented fallback), so monotonicity holds for the others.
-    assume(bool(anchors.triangle_slopes(body)[triangle] <= low))
+    # (grow_region's documented fallback), so the limits start at the seed's slope.
+    # Built, not filtered with assume(): too many discarded inputs fail the test.
+    low = float(anchors.triangle_slopes(body)[triangle]) + above
+    high = low + more
     small = grow_region(body, triangle, max_slope_deg=low)
     large = grow_region(body, triangle, max_slope_deg=high)
     assert not (small & ~large).any()
