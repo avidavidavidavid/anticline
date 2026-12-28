@@ -78,6 +78,24 @@ def grab_screen_region(window: QtWidgets.QWidget, path: Path) -> bool:
     return pixmap.save(str(path), "PNG")
 
 
+def apply_theme(app: QtWidgets.QApplication) -> None:
+    """Make the whole application dark, whatever Windows is set to.
+
+    Context:
+        Anticline is dark only (owner decision), and the stylesheet makes all text
+        light. Dialogs, message boxes and text fields take their background from the
+        system's colour scheme, though, so on a PC in light mode they showed light text
+        on white (issue #1). Asking Qt for the dark scheme gives them, their buttons and
+        their title bars dark colours. The Windows 10 style has no dark version and
+        stays light whatever it is asked, so a style like that is replaced by Fusion,
+        Qt's own.
+    """
+    app.styleHints().setColorScheme(QtCore.Qt.ColorScheme.Dark)
+    if app.palette().window().color().lightness() > 127:  # the style ignored the request
+        app.setStyle("Fusion")
+    app.setStyleSheet(stylesheet())
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the Anticline UI.
 
@@ -95,7 +113,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not isinstance(app, QtWidgets.QApplication):
         raise RuntimeError("a QCoreApplication without widgets is already running")
     app.setApplicationName("Anticline")
-    app.setStyleSheet(stylesheet())
+    apply_theme(app)
     app.setWindowIcon(app_icon())
     gpu = select_gpu()
     swept = sweep_stale_sessions()  # temp folders left by runs that crashed (SEC-020)

@@ -451,14 +451,16 @@ def slice_plate(
             stop()
             if settings.support_pattern == "fin":
                 # Fins are 3D bodies on every series (ADR-0018 on the ADR-0019 path).
-                blocked, done = _plan_field_supports(members[0].solid, None, members, settings)
+                blocked, done = _plan_field_supports(
+                    members[0].solid, None, members, settings, stop
+                )
                 support_blocked += blocked
                 support_skipped = support_skipped or not done
             else:
                 support_blocked += _plan_supports(members, settings)
         for part_solid, stack, main in stacked:
             stop()
-            blocked, done = _plan_field_supports(part_solid, stack, main, settings)
+            blocked, done = _plan_field_supports(part_solid, stack, main, settings, stop)
             support_blocked += blocked
             support_skipped = support_skipped or not done
     if settings.bridge_method == "wave_overhangs":
@@ -878,7 +880,11 @@ BRIM_BED_MARGIN_MM: Final = 0.5
 
 
 def _plan_field_supports(
-    part: Solid, stack: _PartStack | None, main: list[_Job], settings: SliceSettings
+    part: Solid,
+    stack: _PartStack | None,
+    main: list[_Job],
+    settings: SliceSettings,
+    stop: Callable[[], None] | None = None,
 ) -> tuple[float, bool]:
     """Supports for an anchored part, cut with the part's own layers (ADR-0019).
 
@@ -888,6 +894,7 @@ def _plan_field_supports(
             are cut from), or None for a flat series (fins on flat parts).
         main: The part's own layers, bottom to top, with outlines already cut.
         settings: Planner settings.
+        stop: Called before every layer's cut; raises when slicing was stopped.
 
     Returns:
         (support footprint dropped because it would stand on the part, mm2;
@@ -939,6 +946,8 @@ def _plan_field_supports(
     cuts: list[Region] = []
     try:
         for job in main:
+            if stop is not None:
+                stop()
             inside = stack is not None and job.solid is stack.bent
             source = zone if inside else built.solid
             cuts.append(
