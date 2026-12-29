@@ -32,7 +32,7 @@ flowchart TD
 
 1. **Entry.** The UI (`ui.window._slice_and_check`) and the CLI (`cli`, `anticline slice`) call the same `pipeline.slice_and_check`. A file sliced on the command line matches the app's export.
 2. **`pipeline.slice_and_check`.** Reads the machine's slope limit, bed size and minimum layer (`pipeline.machine_limits`), calls `slice_plate`, then the gate. Cancel is polled between parts and layers.
-3. **`planner.slice_plate`.** Checks layer heights (`_check_layer_heights`), that there is something to print, and that every part fits on the bed (`_check_on_plate`). It fails early with `SliceError`.
+3. **`planner.slice_plate`.** Checks layer heights (`_check_layer_heights`), and that there is something to print. Parts that aren't fully on the bed are left out (`_leave_out_off_bed`) and named in `SliceResult.skipped_parts`. It fails early with `SliceError` if none is left, or if a part floats or is too tall (`_check_on_plate`).
 4. **Split bodies.** `printable_bodies` picks the parts. `_anchored_parts` pairs each part with its anchors: its own anchor faces plus every free anchor surface passing through it. Other parts are "flat". Anchored parts may not overlap other parts.
 5. **Flat parts.** Unioned (`_solid`) and laid out by `slicing.field.PlanarField`: flat layers at the nominal height. [ADR-0005](../adr/0005-layer-field-and-sequence-toolpaths.md).
 6. **Anchored parts.** `_part_stack` makes a `_PartStack` (see 7). `_stack_jobs` turns it into layers. Flat pieces beside a blend zone get ordinary flat layers.

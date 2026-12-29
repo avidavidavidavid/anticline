@@ -27,4 +27,4 @@
 - The slicer and the safety gate don't change, so the risk stays in the app and the file format.
 - Body ids must be unique across the whole project, not only on one plate.
 - Memory grows with the number of sliced plates. Results of other plates may be dropped when memory runs short, which costs a new slice.
-- Older versions refuse projects with several plates, with the existing "made by a newer version" message.
+- Older versions refuse projects with several plates or a named one. Up to 0.1.0b5 the message names an unknown field; later versions check the version first and say that the file is from a newer Anticline.

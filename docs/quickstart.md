@@ -11,7 +11,7 @@ Anticline is a slicer for FDM 3D printers whose layers don't have to be flat: th
 1. **Pick a printer** at the top of the left panel: Bambu Lab A1 mini (best tested), Bambu Lab P1S or Qidi Plus 4.
 2. **Import a model:** drag a STEP, STL, OBJ, IGES or BREP file onto the window, or use the import button. STEP keeps the CAD faces, which you need for non-planar work.
 3. **Place it:** click the part to get the move/rotate/scale handles. *Lay flat* picks the face that should sit on the bed.
-4. **Slice:** Slice plate (Ctrl+R). The Preview tab shows every move; scroll to step through layers, and the box at the top right shows the print time and filament.
+4. **Slice:** Slice plate (Ctrl+R). The Preview tab shows every move; scroll to step through layers, and the box at the top right shows the print time and filament. More than one plate? Add them with the **Plates** button in the toolbar, drag parts across, and use **Slice all** (the arrow next to Slice plate).
 5. **Export:** Export G-code (Ctrl+E), then print from an SD card or send it with your printer's own software.
 
 ## Non-planar layers
