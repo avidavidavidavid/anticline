@@ -8,7 +8,7 @@
 - The installer isn't signed yet. Downloading and running an update automatically would train people to trust an unsigned file, and would make the release page a way into every PC.
 
 ## Decision
-1. **At startup, the app asks GitHub's public list of Anticline releases for the newest version**, at most once a day, in the background. This is on by default, with a switch in Preferences. "Check for updates" does the same on demand.
+1. **At startup, the app asks GitHub's public list of Anticline releases for the newest version**, at most once a day, in the background. If GitHub can't be reached or is busy, the next start tries again. This is on by default, with a switch in Preferences. "Check for updates" does the same on demand.
 2. **It only tells; it never downloads or installs.** If there is a newer version, the notice strip under the top bar shows it with four choices: **Download** (opens the release page in the browser), **Not today** (quiet until the next day), **Ignore this update** (quiet until an even newer version), and close.
 3. **What leaves the PC:** one HTTPS request to `api.github.com` with the app's name and version as user agent. No project, printer, account or machine data, no identifier, no cookies. GitHub sees the IP address, as with any visit. The README, SECURITY.md and Preferences say so.
 4. **The answer is untrusted data:**
