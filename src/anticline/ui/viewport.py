@@ -6,7 +6,8 @@ Context:
     "wrap an untyped API once"). The scene follows ui-spec "Viewport":
 
     - the machine's build plate with a 10 mm grid, outline and a flat label hanging
-      7 mm off the front edge, and a bed-frame triad at the origin;
+      7 mm off the front edge, and a bed-frame triad at the origin; the other plates of
+      the project lie dimmed beside it (ADR-0027);
     - a perspective camera from the front-left at about 33 degrees elevation;
     - meshes for the objects on the plate;
     - an always-on GPU / fps / frame-time readout in the bottom-right corner, drawn
@@ -22,7 +23,7 @@ import math
 import os
 import time
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, Final
 
 import numpy as np
@@ -39,6 +40,7 @@ from anticline.io.step_mesh import TriMesh
 from anticline.machine.config import MachineConfig
 from anticline.model.anchors import steep_anchor_mask
 from anticline.model.body import Body
+from anticline.model.plate_layout import PlateLayout
 from anticline.toolpath.flow import move_flows, move_heights
 from anticline.toolpath.ir import Feature, Toolpath
 from anticline.ui.confetti import ConfettiBurst
@@ -49,6 +51,10 @@ CAMERA_AZIMUTH_DEG: Final = -22.0
 """Default view: rotated this far from straight-on front (negative = from the left)."""
 CAMERA_ELEVATION_DEG: Final = 33.0
 CAMERA_DISTANCE_MM: Final = 300.0
+FRAMED_SHARE: Final = 0.85
+"""How much of the free view several plates fill when they are framed; the rest is margin."""
+MAX_COVERED_SHARE: Final = 0.6
+"""Most of the view's width that framing leaves to the floating panel (tiny windows)."""
 CAMERA_FOV_DEG: Final = 38.0
 PLATE_LABEL_OFFSET_MM: Final = 7.0
 FPS_WINDOW_FRAMES: Final = 30
@@ -69,6 +75,18 @@ BAD_ANCHOR_COLOR: Final = "#FA8072"
 ANCHOR_PREVIEW_COLOR: Final = "#F3DDB4"
 """What a click with the anchor-face tool would toggle, under the pointer: a pale
 version of the anchor amber (owner request, 2026-12-20)."""
+
+
+DIMMED_SHARE: Final = 0.35
+"""How much of their own colour parts on the other plates keep; the rest is the plate's."""
+
+
+def dimmed(colors: NDArray[np.float32], tokens: Tokens = TOKENS) -> NDArray[np.float32]:
+    """RGBA colours (n, 4) faded towards the plate's, for parts on plates that aren't active."""
+    plate = np.array(gfx.Color(tokens.plate).rgba, np.float32)
+    faded: NDArray[np.float32] = colors * DIMMED_SHARE + plate * (1.0 - DIMMED_SHARE)
+    faded[:, 3] = colors[:, 3]
+    return faded
 
 
 def body_vertex_colors(
@@ -649,6 +667,10 @@ VIEW_CUBE_BOTTOM_PX: Final = 10
 VIEW_PREFIX: Final = "view:"
 """Name prefix of the view-cube faces; a click on one jumps to that view."""
 
+PLATE_PREFIX: Final = "plate:"
+"""Name prefix of the other plates' beds; a click on one makes that plate active. Body
+ids can't contain a colon, so the names never clash."""
+
 _CUBE_FACES: Final = (
     # (view, letter, outward normal, rotation of a +Z plane onto that face, colour)
     ("top", "T", (0.0, 0.0, 1.0), ((1, 0, 0), (0, 1, 0), (0, 0, 1)), "#4A525B"),
@@ -700,6 +722,61 @@ def default_camera_eye(target: Sequence[float]) -> tuple[float, float, float]:
         target[1] + CAMERA_DISTANCE_MM * to_eye[1],
         target[2] + CAMERA_DISTANCE_MM * to_eye[2],
     )
+
+
+def framing_camera(
+    low: NDArray[np.float64],
+    high: NDArray[np.float64],
+    half_view: tuple[float, float],
+    covered: float = 0.0,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Where the camera has to be to show a rectangle on the bed plane, as large as fits.
+
+    Context:
+        Several plates don't fit in the default view, and the settings panel floats over
+        the left part of the canvas (ADR-0027).
+
+    Args:
+        low: The rectangle's front-left corner (x, y), mm.
+        high: Its back-right corner (x, y), mm.
+        half_view: Half the view's width and height at distance 1 from the camera.
+        covered: The share of the view's width that is hidden on the left; at most
+            ``MAX_COVERED_SHARE`` is taken into account.
+
+    Returns:
+        The eye and the point it looks at, (3,) float64 mm each, in the default direction.
+
+    Algorithm:
+        Seen from the rectangle's middle, a corner lies (r, u, a) to the right, up and
+        ahead. The camera looks at the middle from distance d, then steps
+        ``covered * w * d`` to the left (w, h: ``half_view``), which moves the middle to
+        the centre of the free part. The corner is then at
+        ``(r + covered * w * d) / (w * (d + a))`` across the view, from -1 to 1, and at
+        ``u / (h * (d + a))`` up. Both have to stay within the free part's share, which
+        gives the smallest d for each corner and side; the largest of them is used.
+    """
+    middle = np.array([*(low + high) / 2.0, 0.0])
+    x, y, z = middle
+    ahead = middle - np.array(default_camera_eye((x, y, z)))
+    ahead /= np.linalg.norm(ahead)
+    right = np.cross(ahead, (0.0, 0.0, 1.0))
+    right /= np.linalg.norm(right)
+    covered = min(max(covered, 0.0), MAX_COVERED_SHARE)
+    corners = np.array([[a, b, 0.0] for a in (low[0], high[0]) for b in (low[1], high[1])])
+    r, u, a = np.array([right, np.cross(right, ahead), ahead]) @ (corners - middle).T
+    across, upward = r / half_view[0], u / half_view[1]
+    free = (1.0 - covered) * FRAMED_SHARE  # half the width the corners may use
+    distance = float(
+        np.max(
+            [
+                (across - (covered + free) * a) / free,  # the free part's right edge
+                (-across + (covered - free) * a) / free,  # its left edge
+                np.abs(upward) / FRAMED_SHARE - a,
+            ]
+        )
+    )
+    target = middle - right * (covered * half_view[0] * distance)
+    return target - ahead * distance, target
 
 
 def flat_shaded(mesh: TriMesh) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
@@ -892,6 +969,9 @@ class Viewport:
         self._controller.controls.clear()
         self._controller.controls.update(SOLIDWORKS_CONTROLS)
         self._target: tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self._machine = machine
+        self._plates: tuple[tuple[str, ...], int] = ((plate_label,), 0)  # labels, active
+        self._neighbours: list[tuple[int, Sequence[Body]]] = []
         self._body_objects: dict[str, Any] = {}
         self._body_color_keys: dict[str, tuple[object, ...]] = {}
         self._body_meshes: dict[str, TriMesh] = {}
@@ -901,6 +981,8 @@ class Viewport:
         """Called (throttled) with the body under the idle pointer, or None."""
         self.on_hover_face: Callable[[str | None, int | None], None] | None = None
         """Like ``on_hover``, with the triangle under the pointer too (anchor preview)."""
+        self.on_pick_plate: Callable[[int], None] | None = None
+        """Called after a left click on the empty bed of a plate that isn't active."""
         self._anchor_preview: tuple[str, NDArray[np.bool_]] | None = None
         self._anchor_preview_token = 0
         self._last_bodies: tuple[Sequence[Body], str | Sequence[str] | None, float | None] = (
@@ -1021,12 +1103,77 @@ class Viewport:
         widget: QtWidgets.QWidget = self._canvas
         return widget
 
-    def set_machine(self, machine: MachineConfig, plate_label: str) -> None:
-        """Rebuild the plate for ``machine`` and reset the camera to the default view."""
-        t = self._t
+    def set_machine(
+        self, machine: MachineConfig, labels: str | Sequence[str], active: int = 0
+    ) -> None:
+        """Rebuild the plates for ``machine`` and reset the camera to the default view.
+
+        Args:
+            machine: The printer; its build volume sizes the plates.
+            labels: The text under the plate, or under each of them.
+            active: Which plate is active.
+        """
+        self._machine = machine
+        self._plates = ((labels,) if isinstance(labels, str) else tuple(labels), active)
+        self._neighbours = []  # placed for the old bed size until set_bodies
+        self._draw_plates()
+        volume = machine.build_volume
+        self._target = (volume.x_mm / 2, volume.y_mm / 2, 4.0)
+        self.set_view("iso")
+
+    def set_plates(self, labels: Sequence[str], active: int = 0) -> None:
+        """Lay out the project's plates, with the active one at the origin (ADR-0027).
+
+        Context:
+            The scene uses the active plate's bed coordinates, like everything that
+            slices or checks a plate. Making another plate active therefore moves the
+            whole scene; the camera moves along, so on screen only the highlight changes.
+
+        Args:
+            labels: The text under each plate.
+            active: Which of them is active.
+        """
+        plates = (tuple(labels), active)
+        if plates == self._plates:
+            return
+        (old_labels, old_active), old_layout = self._plates, self._layout
+        self._plates = plates
+        self._draw_plates()
+        if active == old_active:
+            return
+        # Keep the plate that was active where it is on screen. If the last plate was
+        # removed and was the active one, there is nothing left to keep in place.
+        if old_active < len(labels):
+            left, front = self._layout.offset(old_active, active)
+        else:
+            left, front = old_layout.offset(old_active, min(active, len(old_labels) - 1))
+        x, y, z = self._camera.local.position
+        self._camera.local.position = (x + left, y + front, z)
+
+    @property
+    def _layout(self) -> PlateLayout:
+        volume = self._machine.build_volume
+        return PlateLayout((volume.x_mm, volume.y_mm), len(self._plates[0]))
+
+    def _draw_plates(self) -> None:
+        """Rebuild every bed: the active one in full, the others plainer and clickable."""
         self._plate_group.clear()
-        sx, sy = machine.build_volume.x_mm, machine.build_volume.y_mm
-        plate = gfx.Mesh(gfx.plane_geometry(sx, sy), gfx.MeshBasicMaterial(color=t.plate))
+        labels, active = self._plates
+        for index, label in enumerate(labels):
+            bed = gfx.Group()
+            left, front = self._layout.offset(index, active)
+            bed.local.position = (left, front, 0.0)
+            bed.add(*self._bed_objects(label, index, index == active))
+            self._plate_group.add(bed)
+
+    def _bed_objects(self, text: str, index: int, active: bool) -> list[Any]:
+        """One plate's surface, grid, outline and label, in its own bed coordinates."""
+        t = self._t
+        sx, sy = self._machine.build_volume.x_mm, self._machine.build_volume.y_mm
+        plate = gfx.Mesh(
+            gfx.plane_geometry(sx, sy),
+            gfx.MeshBasicMaterial(color=t.plate),
+        )
         plate.local.position = (sx / 2, sy / 2, -0.05)
         grid = gfx.Grid(
             None,
@@ -1045,21 +1192,52 @@ class Viewport:
         grid.local.position = (0.0, 0.0, 0.01)  # pygfx's grid quad spans 0..1, not -0.5..0.5
         corners = np.array([[0, 0, 0], [sx, 0, 0], [sx, sy, 0], [0, sy, 0], [0, 0, 0]], np.float32)
         outline = gfx.Line(
-            gfx.Geometry(positions=corners), gfx.LineMaterial(thickness=1.5, color=t.accent)
+            gfx.Geometry(positions=corners),
+            gfx.LineMaterial(thickness=1.5, color=t.accent if active else t.border),
         )
+        outline.local.position = (0.0, 0.0, 0.2)  # clear of the grid, also from far away
         label = gfx.Text(
-            text=plate_label,
+            text=text,
             font_size=4.0,
             anchor="top-center",
             screen_space=False,
             material=gfx.TextMaterial(color=t.text_muted),
         )
         label.local.position = (sx / 2, -PLATE_LABEL_OFFSET_MM + 2.0, 0.05)
-        self._plate_group.add(plate, grid, outline, label, gfx.AxesHelper(size=20, thickness=3))
-        for zone in keepout_zone_objects(machine):
-            self._plate_group.add(zone)
-        self._target = (sx / 2, sy / 2, 4.0)
-        self.set_view("iso")
+        objects = [plate, grid, outline, label]
+        if not active:
+            # A click anywhere on it activates the plate (``on_pick_plate``). The grid
+            # lines too: they hide the surface below them from the picking.
+            for part in objects:
+                part.name = f"{PLATE_PREFIX}{index}"
+                part.material.pick_write = True
+        else:
+            objects.append(gfx.AxesHelper(size=20, thickness=3))
+            objects += keepout_zone_objects(self._machine)
+        return objects
+
+    def frame_plates(self, covered_px: float = 0.0) -> None:
+        """Look at all plates together, from the default direction.
+
+        Args:
+            covered_px: How much of the canvas the settings panel hides on the left,
+                logical px; the plates are centred in the part that is free.
+        """
+        layout, active = self._layout, self._plates[1]
+        fronts = np.array([layout.offset(i, active) for i in range(layout.count)])
+        low, high = fronts.min(axis=0), fronts.max(axis=0) + np.array(layout.size_mm)
+        low[1] -= PLATE_LABEL_OFFSET_MM  # the label lies in front of the bed
+        width, height = self._canvas.get_logical_size()
+        self._camera.aspect = max(width, 1) / max(height, 1)
+        projection = np.asarray(self._camera.projection_matrix, dtype=np.float64)
+        eye, target = framing_camera(
+            low,
+            high,
+            (1.0 / projection[0, 0], 1.0 / projection[1, 1]),
+            covered_px / max(width, 1),
+        )
+        self._camera.local.position = tuple(eye)
+        self._camera.show_pos(tuple(target), up=(0.0, 0.0, 1.0))
 
     # ------------------------------------------------------------------ bodies
     def set_bodies(
@@ -1067,6 +1245,7 @@ class Viewport:
         bodies: Sequence[Body],
         selected: str | Sequence[str] | None = None,
         slope_limit_deg: float | None = None,
+        others: Mapping[int, Sequence[Body]] | None = None,
     ) -> None:
         """Show ``bodies`` at their placements; the ``selected`` one(s) are tinted.
 
@@ -1074,12 +1253,21 @@ class Viewport:
             Called after every project edit. GPU geometry is rebuilt only for bodies
             whose mesh object changed; placement, visibility and tint are cheap.
             ``selected`` is one body id or several (multi-select).
+
+        Args:
+            bodies: The active plate's bodies.
+            selected: Which of them are selected.
+            slope_limit_deg: The toolhead's limit; steeper anchor areas are marked.
+            others: The bodies on the other plates by plate index, drawn dimmed on
+                their plates (``set_plates``); None keeps the ones shown now.
         """
         chosen = set(_ids(selected))
         self._last_bodies = (bodies, selected, slope_limit_deg)
+        if others is not None:
+            self._neighbours = list(others.items())
         preview = self._anchor_preview
         seen: set[str] = set()
-        for body in bodies:
+        for body, placed, active in self._placed_bodies(bodies):
             obj = self._body_objects.get(body.id)
             if obj is None or self._body_meshes.get(body.id) is not body.mesh:
                 if obj is not None:
@@ -1098,8 +1286,8 @@ class Viewport:
                 self._objects.add(obj)
                 self._body_objects[body.id] = obj
                 self._body_meshes[body.id] = body.mesh
-            obj.local.matrix = body.transform.matrix
-            self._body_matrices[body.id] = np.array(body.transform.matrix, dtype=np.float64)
+            obj.local.matrix = placed
+            self._body_matrices[body.id] = placed
             obj.visible = body.visible
             previewed = (
                 preview[1]
@@ -1118,12 +1306,12 @@ class Viewport:
                 body.transform.matrix.tobytes() if body.has_anchors else b"",
                 slope_limit_deg,
                 self._anchor_preview_token if previewed is not None else 0,
+                active,
             )
             if self._body_color_keys.get(body.id) != key:
                 bad = steep_anchor_mask(body, slope_limit_deg) if body.has_anchors else None
-                obj.geometry.colors.data[:] = body_vertex_colors(
-                    body, body.id in chosen, bad, previewed
-                )
+                colors = body_vertex_colors(body, body.id in chosen, bad, previewed)
+                obj.geometry.colors.data[:] = colors if active else dimmed(colors, self._t)
                 obj.geometry.colors.update_full()
                 self._body_color_keys[body.id] = key
             seen.add(body.id)
@@ -1135,6 +1323,19 @@ class Viewport:
         if self._handle_ids:
             # Re-attach (objects may have been rebuilt or moved) or drop the handles.
             self.set_handles(self._handle_ids)
+
+    def _placed_bodies(
+        self, bodies: Sequence[Body]
+    ) -> Iterable[tuple[Body, NDArray[np.float64], bool]]:
+        """Every body to draw, its placement in the scene, and if it's on the active plate."""
+        for body in bodies:
+            yield body, np.array(body.transform.matrix, dtype=np.float64), True
+        for index, there in self._neighbours:
+            left, front = self._layout.offset(index, self._plates[1])
+            for body in there:
+                matrix = np.array(body.transform.matrix, dtype=np.float64)
+                matrix[:2, 3] += (left, front)
+                yield body, matrix, False
 
     @property
     def _gizmo_shown(self) -> bool:
@@ -1735,6 +1936,11 @@ class Viewport:
                 info = self._renderer.get_pick_info((x, y))
                 if self._part_of_gizmo(info.get("world_object")):
                     return  # a click on the handles (e.g. its frame toggle), not a selection
+            name, _face = self._pick_raw(x, y)
+            if name is not None and name.startswith(PLATE_PREFIX):
+                if self.on_pick_plate is not None:
+                    self.on_pick_plate(int(name.removeprefix(PLATE_PREFIX)))
+                return
             if "Shift" in (getattr(event, "modifiers", None) or ()) and self.on_pick_extend:
                 self.on_pick_extend(*self.pick(x, y))  # Shift+click: add or remove
             elif self.on_pick is not None:

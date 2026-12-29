@@ -331,7 +331,9 @@ classDiagram
     class ProjectDoc {
         +int schema_version
         +str machine_id
-        +str plate_type
+        +str plate_type  (versions 1 and 2)
+        +tuple~PlateDoc~ plates  (version 3)
+        +int active_plate  (version 3)
         +tuple~BodyDoc~ bodies
         +tuple~SourceDoc~ sources
         +SettingsDoc settings
@@ -346,6 +348,11 @@ classDiagram
         +int body_index
         +tuple~float~ matrix
         +bool visible
+        +int plate  (version 3)
+    }
+    class PlateDoc {
+        +str name
+        +str plate_type
     }
     class SourceDoc {
         +str id
@@ -371,6 +378,7 @@ classDiagram
         +Mapping source_names
     }
     ProjectDoc "1" o-- "*" BodyDoc
+    ProjectDoc "1" o-- "*" PlateDoc
     ProjectDoc "1" o-- "*" SourceDoc
     ProjectDoc --> SettingsDoc
     LoadedProject --> ProjectDoc

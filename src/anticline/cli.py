@@ -16,11 +16,14 @@ Context:
     5. G-code, written atomically (``pipeline.export_gcode_file``, which refuses
        unsafe toolpaths).
 
-    A file sliced here matches the one the app exports for the same project.
+    A file sliced here matches the one the app exports for the same project. Of a
+    project with several plates (ADR-0027), one plate is sliced, or all of them into
+    one file each.
 
 Usage:
     ``anticline slice PROJECT.anticline [-o OUT.gcode] [--machine ID]
-    [--plate-type NAME] [--set KEY=VALUE ...] [--builtin-only] [--json] [--quiet]``
+    [--plate N | --all-plates] [--plate-type NAME] [--set KEY=VALUE ...]
+    [--builtin-only] [--json] [--quiet]``
 
 Exit codes:
     0 the G-code was written; 1 the project couldn't be opened, sliced or exported;
@@ -40,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import difflib
 import json
 import logging
@@ -48,6 +52,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Final, TextIO
 
@@ -57,14 +62,17 @@ from anticline.core.paths import user_data_dir
 from anticline.io.importer import clean_text
 from anticline.io.project_codec import apply_settings, open_project_file
 from anticline.io.project_file import MAX_PROJECT_BYTES, ProjectFileError
+from anticline.machine.config import MachineConfig
 from anticline.machine.configfile import load_printers, machine_for
+from anticline.model.project import Project
 from anticline.pipeline import (
     build_gcode,
     export_gcode_file,
+    plate_gcode_path,
     skipped_parts_message,
     slice_and_check,
 )
-from anticline.post.bambu import PostError, PostSettings, format_duration
+from anticline.post.bambu import GcodeResult, PostError, PostSettings, format_duration
 from anticline.settings.catalog import BUILTIN_CATALOG
 from anticline.settings.library import load_preset_library
 from anticline.settings.schema import SettingDef, SettingError, SettingValue
@@ -133,7 +141,11 @@ examples:
       List every key with: anticline slice --list-settings
 
   anticline slice part.anticline --machine p1s --plate-type textured_pei
-      Slice for another printer or plate than the one saved in the project.
+      Slice for another printer or plate type than the one saved in the project.
+
+  anticline slice part.anticline --all-plates
+      Slice every plate that has something on it, one file each:
+      part-plate-1.gcode, part-plate-2.gcode ... (--plate 2 slices only that one).
 
   anticline slice part.anticline --builtin-only --json
       Reproducible run (built-in printers and presets only) with a
@@ -167,8 +179,9 @@ def build_parser() -> argparse.ArgumentParser:
     Returns:
         A parser whose namespace has ``project`` (a path, ``-`` for stdin, or None
         with ``--list-settings``), ``output`` (``-`` for stdout), ``machine``,
-        ``plate_type``, ``overrides`` (list of ``KEY=VALUE``), ``builtin_only``,
-        ``list_settings``, ``json`` and ``quiet``.
+        ``plate`` (counted from 1, or None), ``all_plates``, ``plate_type``,
+        ``overrides`` (list of ``KEY=VALUE``), ``builtin_only``, ``list_settings``,
+        ``json`` and ``quiet``.
     """
     parser = argparse.ArgumentParser(
         prog="anticline slice",
@@ -197,14 +210,28 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         metavar="FILE",
         help="where to write the G-code. Default: the project's name with .gcode, next to "
-        "it. Use - for stdout. An existing file is replaced only once the new one is "
-        "complete.",
+        "it, and with -plate-N if the project has several plates. Use - for stdout. An "
+        "existing file is replaced only once the new one is complete.",
     )
     parser.add_argument(
         "--machine",
         metavar="ID",
         help="printer to slice for, by id (for example a1_mini or p1s). Default: the "
         "printer saved in the project. An unknown id lists the ones available.",
+    )
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument(
+        "--plate",
+        type=int,
+        metavar="N",
+        help="which plate to slice, counted from 1, for a project with several plates. "
+        "Default: the one that was selected when the project was saved.",
+    )
+    which.add_argument(
+        "--all-plates",
+        action="store_true",
+        help="slice every plate that has something on it, into one file each. The files "
+        "are named after -o (or the project) with -plate-1, -plate-2 ... added.",
     )
     parser.add_argument(
         "--plate-type",
@@ -419,6 +446,117 @@ def read_stdin_project(stdin: BinaryIO, folder: Path) -> Path:
     return target
 
 
+def plates_to_slice(project: Project, number: int | None, every: bool) -> list[int]:
+    """Which plates of a project to slice, as indices from 0.
+
+    Args:
+        project: The opened project.
+        number: ``--plate``, counted from 1, or None.
+        every: ``--all-plates``: every plate that isn't empty.
+
+    Returns:
+        The plates in order, at least one, none of them empty.
+
+    Raises:
+        CliError: If there is no such plate (usage), or nothing to slice.
+    """
+    count = len(project.plates)
+    if every:
+        filled = [i for i, plate in enumerate(project.plates) if plate.bodies]
+        if not filled:
+            raise CliError("the project has nothing on its plates")
+        return filled
+    if number is not None and not 1 <= number <= count:
+        has = "1 plate" if count == 1 else f"{count} plates"
+        raise CliError(f"there is no plate {number}: the project has {has}", EXIT_USAGE)
+    index = project.active if number is None else number - 1
+    if not project.plates[index].bodies:
+        if count == 1:
+            raise CliError("the project has nothing on its plate")
+        raise CliError(
+            f"plate {index + 1} of {count} has nothing on it; choose another one with "
+            "--plate, or slice them all with --all-plates"
+        )
+    return [index]
+
+
+def offered_plate_type(
+    machine: MachineConfig, asked: str | None, saved: str, warnings: list[str]
+) -> str:
+    """The plate type to slice for: the one asked for, the saved one, or the default.
+
+    Args:
+        machine: The target printer.
+        asked: ``--plate-type``, or None.
+        saved: The plate type in the project.
+        warnings: Gets a message if the saved type isn't offered by this printer.
+
+    Raises:
+        CliError: (usage) If the printer doesn't offer the type that was asked for.
+    """
+    offered = [plate.name for plate in machine.plates]
+    wanted = asked or saved
+    if wanted in offered:
+        return wanted
+    if asked:
+        raise CliError(
+            f"{machine.name} has no plate {clean_text(asked, 60)!r} "
+            f"(available: {', '.join(offered)})",
+            EXIT_USAGE,
+        )
+    message = (
+        f"Plate {clean_text(saved, 60)!r} is not offered by {machine.name}; using {offered[0]}"
+    )
+    if message not in warnings:  # once, also if several plates have that type
+        warnings.append(message)
+    return offered[0]
+
+
+@dataclass(frozen=True, slots=True)
+class PlateOutcome:
+    """One sliced and written plate, for the summary.
+
+    Attributes:
+        index: The plate's index, from 0.
+        output: Where its G-code went (``-`` for stdout).
+        plate_type: The build plate type it was made for.
+        moves: Vertices in the toolpath.
+        unsafe_moves: What the export gate found (0, or the export is refused).
+        gcode: The header numbers; its text is dropped, so the G-code of many plates
+            doesn't pile up in memory.
+        slice_s: Seconds until it was sliced (for the first plate, since the start of
+            the run, so with opening the project).
+        skipped_parts: Names of the parts left out because they are off the bed.
+    """
+
+    index: int
+    output: Path
+    plate_type: str
+    moves: int
+    unsafe_moves: int
+    gcode: GcodeResult
+    slice_s: float
+    skipped_parts: tuple[str, ...]
+
+    def as_json(self) -> dict[str, object]:
+        """The plate's part of the ``--json`` summary."""
+        return {
+            "plate": self.index + 1,
+            "output": str(self.output),
+            "plate_type": self.plate_type,
+            "layers": self.gcode.layer_count,
+            "moves": self.moves,
+            "unsafe_moves": self.unsafe_moves,
+            "estimated_time_s": round(self.gcode.estimated_time_s, 1),
+            "filament_g": round(self.gcode.filament_g, 2),
+            "filament_mm": round(self.gcode.filament_mm, 1),
+            "filament_mm3": round(self.gcode.filament_mm3, 1),
+            "max_z_mm": round(self.gcode.max_z_mm, 3),
+            "slice_s": round(self.slice_s, 2),
+            "skipped_parts": [clean_text(n, MESSAGE_CHARS) for n in self.skipped_parts],
+        }
+
+
 def run_slice(
     args: argparse.Namespace,
     out: TextIO,
@@ -456,18 +594,26 @@ def run_slice(
         raise CliError("with the project on stdin, say where to write: -o FILE or -o -", EXIT_USAGE)
     if to_stdout and args.json:
         raise CliError("--json and -o - both use stdout; write the G-code to a file", EXIT_USAGE)
+    if to_stdout and args.all_plates:
+        raise CliError("--all-plates writes one file per plate, so -o can't be -", EXIT_USAGE)
     project_path: Path = args.project
     shown_name = "stdin" if from_stdin else clean_text(project_path.name, 200)
     output: Path = args.output or project_path.with_suffix(".gcode")
-    if (
-        not from_stdin
-        and not to_stdout
-        and output.exists()
-        and project_path.exists()
-        and output.resolve() == project_path.resolve()
-    ):
-        raise CliError("the output would overwrite the project file", EXIT_USAGE)
+    if not output.name:  # such as -o . or -o C:\
+        raise CliError("-o needs a file name, not a folder", EXIT_USAGE)
 
+    def keep_project(target: Path) -> None:
+        """Refuse to write over the project itself."""
+        if (
+            not from_stdin
+            and not to_stdout
+            and target.exists()
+            and args.project.exists()
+            and target.resolve() == args.project.resolve()
+        ):
+            raise CliError("the output would overwrite the project file", EXIT_USAGE)
+
+    keep_project(output)
     warnings: list[str] = []
     user_dir = None if args.builtin_only else user_data_dir()
     library, system, printer_warnings = load_printers(user_dir)
@@ -491,8 +637,24 @@ def run_slice(
     # The bodies hold their meshes in memory; the extracted sources aren't needed.
     warnings += opened.warnings
     project = opened.project
-    if not project.plate.bodies:
-        raise CliError(f"{shown_name}: the project has nothing on its plate")
+    count = len(project.plates)
+    try:
+        indices = plates_to_slice(project, args.plate, args.all_plates)
+    except CliError as exc:
+        raise CliError(f"{shown_name}: {exc}", exc.code) from None
+    if count > 1 and args.plate is None and not args.all_plates:
+        warnings.append(
+            f"This project has {count} plates; slicing plate {indices[0] + 1} only "
+            "(choose with --plate N or --all-plates)"
+        )
+    # A file name the user chose is kept as it is when only one plate is written.
+    numbered = args.all_plates or args.output is None
+    targets = [
+        plate_gcode_path(output, i, count) if numbered and not to_stdout else output
+        for i in indices
+    ]
+    for target in targets:
+        keep_project(target)
 
     machine_id = args.machine or project.machine_id
     try:
@@ -504,20 +666,10 @@ def run_slice(
             f"(available: {known}); choose one with --machine",
             EXIT_USAGE if args.machine else EXIT_FAILED,
         ) from None
-    plates = [plate.name for plate in machine.plates]
-    plate_type = args.plate_type or project.plate.plate_type
-    if plate_type not in plates:
-        if args.plate_type:
-            raise CliError(
-                f"{machine.name} has no plate {clean_text(plate_type, 60)!r} "
-                f"(available: {', '.join(plates)})",
-                EXIT_USAGE,
-            )
-        warnings.append(
-            f"Plate {clean_text(plate_type, 60)!r} is not offered by {machine.name}; "
-            f"using {plates[0]}"
-        )
-        plate_type = plates[0]
+    plate_types = [
+        offered_plate_type(machine, args.plate_type, project.plates[i].plate_type, warnings)
+        for i in indices
+    ]
 
     session = SettingsSession(BUILTIN_CATALOG, presets)
     warnings += apply_settings(session, opened.settings)
@@ -533,57 +685,64 @@ def run_slice(
         if not args.quiet:
             err.write(f"warning: {clean_lines(message)}\n")
 
-    try:
-        sliced, report = slice_and_check(project.plate, slice_settings, machine)
-    except SliceError as exc:
-        raise CliError(f"slicing failed: {exc}") from None
-    sliced_s = time.perf_counter() - started
-    skipped = skipped_parts_message(sliced.skipped_parts)
-    if skipped:
-        warnings.append(skipped)
-        if not args.quiet:
-            err.write(f"warning: {clean_lines(skipped)}\n")
-    try:
-        if to_stdout:
-            gcode = build_gcode(sliced.toolpath, machine, post_settings, plate_type)
-            stream = gcode_out or sys.stdout.buffer
-            stream.write(gcode.text.encode("ascii", errors="replace"))
-            stream.flush()
-        else:
-            gcode = export_gcode_file(sliced.toolpath, machine, post_settings, plate_type, output)
-    except PostError as exc:
-        raise CliError(f"export refused: {exc}") from None
-    total_s = time.perf_counter() - started
+    outcomes: list[PlateOutcome] = []
+    for index, target, plate_type in zip(indices, targets, plate_types, strict=True):
+        # Name the plate in messages only where there is a choice of plates.
+        where = f"plate {index + 1}: " if count > 1 else ""
+        plate_started = time.perf_counter() if outcomes else started
+        try:
+            sliced, report = slice_and_check(project.plates[index], slice_settings, machine)
+        except SliceError as exc:
+            raise CliError(f"{where}slicing failed: {exc}") from None
+        sliced_s = time.perf_counter() - plate_started
+        skipped = skipped_parts_message(sliced.skipped_parts)
+        if skipped:
+            warnings.append(where + skipped)
+            if not args.quiet:
+                err.write(f"warning: {clean_lines(where + skipped)}\n")
+        try:
+            if to_stdout:
+                gcode = build_gcode(sliced.toolpath, machine, post_settings, plate_type)
+                stream = gcode_out or sys.stdout.buffer
+                stream.write(gcode.text.encode("ascii", errors="replace"))
+                stream.flush()
+            else:
+                gcode = export_gcode_file(
+                    sliced.toolpath, machine, post_settings, plate_type, target
+                )
+        except PostError as exc:
+            raise CliError(f"{where}export refused: {exc}") from None
+        outcome = PlateOutcome(
+            index=index,
+            output=target,
+            plate_type=plate_type,
+            moves=len(sliced.toolpath),
+            unsafe_moves=report.total,
+            gcode=dataclasses.replace(gcode, text=""),
+            slice_s=sliced_s,
+            skipped_parts=tuple(sliced.skipped_parts),
+        )
+        outcomes.append(outcome)
+        if not args.quiet and not args.json:
+            # With -o - the stdout carries the G-code, so the summary goes to stderr.
+            of_plate = f" (plate {index + 1} of {count})" if count > 1 else ""
+            (err if to_stdout else out).write(
+                f"Sliced {shown_name}{of_plate} for {machine.name}: "
+                f"{gcode.layer_count} layers, {outcome.moves} moves in {sliced_s:.1f} s\n"
+                f"Wrote {'stdout' if to_stdout else target}: "
+                f"about {format_duration(gcode.estimated_time_s)} of moves, "
+                f"{gcode.filament_g:.1f} g ({gcode.filament_mm / 1000:.2f} m) of filament\n"
+            )
 
     if args.json:
-        summary = {
-            "project": shown_name,
-            "output": str(output),
-            "printer": machine.id,
-            "plate_type": plate_type,
-            "layers": gcode.layer_count,
-            "moves": len(sliced.toolpath),
-            "unsafe_moves": report.total,
-            "estimated_time_s": round(gcode.estimated_time_s, 1),
-            "filament_g": round(gcode.filament_g, 2),
-            "filament_mm": round(gcode.filament_mm, 1),
-            "filament_mm3": round(gcode.filament_mm3, 1),
-            "max_z_mm": round(gcode.max_z_mm, 3),
-            "slice_s": round(sliced_s, 2),
-            "total_s": round(total_s, 2),
-            "skipped_parts": [clean_text(n, MESSAGE_CHARS) for n in sliced.skipped_parts],
-            "warnings": [clean_text(w, MESSAGE_CHARS) for w in warnings],
-        }
+        summary: dict[str, object] = {"project": shown_name, "printer": machine.id}
+        if args.all_plates:
+            summary["plates"] = [outcome.as_json() for outcome in outcomes]
+        else:
+            summary |= outcomes[0].as_json()
+        summary["total_s"] = round(time.perf_counter() - started, 2)
+        summary["warnings"] = [clean_text(w, MESSAGE_CHARS) for w in warnings]
         out.write(json.dumps(summary, allow_nan=False) + "\n")
-    elif not args.quiet:
-        # With -o - the stdout carries the G-code, so the summary goes to stderr.
-        target = "stdout" if to_stdout else output
-        (err if to_stdout else out).write(
-            f"Sliced {shown_name} for {machine.name}: "
-            f"{gcode.layer_count} layers, {len(sliced.toolpath)} moves in {sliced_s:.1f} s\n"
-            f"Wrote {target}: about {format_duration(gcode.estimated_time_s)} of moves, "
-            f"{gcode.filament_g:.1f} g ({gcode.filament_mm / 1000:.2f} m) of filament\n"
-        )
     return EXIT_OK
 
 

@@ -13,7 +13,7 @@ import pytest
 
 from anticline.io.project_codec import open_project_file, save_project_file
 from anticline.io.project_file import (
-    PROJECT_SCHEMA_VERSION,
+    ONE_PLATE_SCHEMA_VERSION,
     BodyDoc,
     ProjectDoc,
     ProjectFileError,
@@ -75,7 +75,7 @@ def test_saved_file_is_schema_2_with_shape_parameters(tmp_path: Path) -> None:
     save_project_file(path, _generated_project(), {}, SettingsDoc())
     with zipfile.ZipFile(path) as archive:
         doc = json.loads(archive.read("project.json"))
-    assert doc["schema_version"] == PROJECT_SCHEMA_VERSION == 2
+    assert doc["schema_version"] == ONE_PLATE_SCHEMA_VERSION == 2
     first = doc["bodies"][0]
     assert first["generated"]["shape"] == "wave"
     assert first["generated"]["wavelength_mm"] == pytest.approx(22.0)
@@ -85,7 +85,7 @@ def test_saved_file_is_schema_2_with_shape_parameters(tmp_path: Path) -> None:
 
 def _write(tmp_path: Path, bodies: tuple[BodyDoc, ...]) -> Path:
     doc = ProjectDoc(
-        schema_version=PROJECT_SCHEMA_VERSION,
+        schema_version=ONE_PLATE_SCHEMA_VERSION,
         machine_id="a1_mini",
         plate_type="textured_pei",
         bodies=bodies,

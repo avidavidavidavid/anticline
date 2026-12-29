@@ -732,7 +732,7 @@ Each stage ends with its exit criteria met, docs updated, a review pass, and sma
   The full list is in [FEATURES.md](FEATURES.md).
 
 **Command-line slicer (built 2026-12-07, `feat/cli-slice`).**
-- **Usage:** `anticline slice PROJECT.anticline [-o OUT.gcode] [--machine ID] [--plate-type NAME] [--set KEY=VALUE ...] [--builtin-only] [--json] [-q]`. Exit codes: 0 written, 1 failed, 2 bad options, 130 interrupted.
+- **Usage:** `anticline slice PROJECT.anticline [-o OUT.gcode] [--plate N | --all-plates] [--machine ID] [--plate-type NAME] [--set KEY=VALUE ...] [--builtin-only] [--json] [-q]`. Exit codes: 0 written, 1 failed, 2 bad options, 130 interrupted.
 - **Same path as the app:**
   - `anticline.pipeline` holds `machine_limits`, `slice_and_check` and `export_gcode_file`;
   - `project_codec.apply_settings` and `configfile.load_printers` are shared;
@@ -909,6 +909,13 @@ Each stage ends with its exit criteria met, docs updated, a review pass, and sma
 - **Collision check:** coarse height steps first; only the spots they can't clear get the fine ones.
 - **Opening projects:** identical files are imported once and, on Windows, up to four small ones side by side with a shared memory cap (security review done). A project with nine CAD parts opens in 2 s, before in 8 s. Cancelling stops a running import at once.
 - **Next, if it is ever needed:** cutting (`Solid.section_along`) is still the largest part on dense meshes.
+
+**2026-12-28: several build plates (issue #2, owner: like Orca, one file per plate; [ADR-0027](adr/0027-several-build-plates.md)).**
+- **Off the bed:** a part that isn't fully on the bed is left out of the slice, with a notice instead of an error.
+- **Plates:** every part is stored in its own plate's bed coordinates, so the slicer and the safety gate didn't change. The app draws the plates around the active one (`model.plate_layout`).
+- **Slices:** each plate keeps its own until that plate, a setting or the printer changes. Slice all runs the plates one after the other; a plate that can't be sliced doesn't stop the others.
+- **Project file:** `schema_version` 3, written only for a project with several plates or a named one. Security review done.
+- **Not built:** arranging parts automatically, different settings or filaments per plate.
 
 ### Phase 3+ (post-MVP roadmap, so the reach goals have a home)
 

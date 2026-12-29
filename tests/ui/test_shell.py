@@ -32,6 +32,7 @@ from anticline.ui.topbar import (
     FILE_ACTIONS,
     LABEL_ANIM_MS,
     OUTPUTS,
+    SLICE_ALL_TOOLTIP,
     WORKSPACES,
     HoverLabelButton,
     TopBar,
@@ -106,9 +107,57 @@ class TestTopBar:
         # Export is live since S9; sending to a printer comes later.
         assert [a.isEnabled() for a in bar.output_button.menu().actions()] == [
             True,  # export G-code
+            True,  # export all plates (ADR-0027)
             True,  # air-print test (S11)
             False,  # send to printer (phase 5)
         ]
+
+    def test_slice_button_has_a_menu_with_slice_plate_and_slice_all(self, qtbot: QtBot) -> None:
+        bar, _parent = _top_bar(qtbot)
+        menu = bar.slice_button.menu()
+        assert menu is not None
+        assert [a.text() for a in menu.actions()] == ["Slice plate", "Slice all"]
+        assert menu.actions() == [bar.slice_plate_action, bar.slice_all_action]
+        assert all(a.isEnabled() for a in menu.actions())
+        assert bar.slice_all_action.toolTip() == SLICE_ALL_TOOLTIP
+        assert "already sliced" in SLICE_ALL_TOOLTIP
+
+    def test_slice_button_still_slices_the_plate_when_clicked(self, qtbot: QtBot) -> None:
+        bar, _parent = _top_bar(qtbot)
+        assert bar.slice_button.text() == "Slice plate"
+        assert (
+            bar.slice_button.popupMode()
+            == QtWidgets.QToolButton.ToolButtonPopupMode.MenuButtonPopup
+        )
+        with qtbot.waitSignal(bar.slice_button.clicked):
+            bar.slice_button.click()
+
+    def test_slice_menu_entries_trigger_their_own_actions(self, qtbot: QtBot) -> None:
+        bar, _parent = _top_bar(qtbot)
+        with qtbot.waitSignal(bar.slice_all_action.triggered):
+            bar.slice_all_action.trigger()
+        with qtbot.waitSignal(bar.slice_plate_action.triggered):
+            bar.slice_plate_action.trigger()
+
+    def test_export_all_plates_is_second_in_the_output_menu(self, qtbot: QtBot) -> None:
+        bar, _parent = _top_bar(qtbot)
+        assert OUTPUTS[1][0] == "Export all plates"
+        assert [a.text() for a in bar.output_button.menu().actions()][:3] == [
+            OUTPUTS[0][0],
+            "Export all plates",
+            OUTPUTS[2][0],
+        ]
+        assert len(bar.output_actions) == len(OUTPUTS)
+        assert bar.output_actions[1].text() == "Export all plates"
+        assert bar.output_actions[1].isEnabled()
+        assert "Slice all" in OUTPUTS[1][2]
+
+    def test_choosing_export_all_plates_does_not_change_the_buttons_main_action(
+        self, qtbot: QtBot
+    ) -> None:
+        bar, _parent = _top_bar(qtbot)
+        bar.output_actions[1].trigger()
+        assert bar.output_button.text() == OUTPUTS[0][0]
 
 
 class TestNarrowTopBar:
@@ -144,6 +193,16 @@ class TestNarrowTopBar:
     def test_short_output_text_only_at_the_last_step(self, qtbot: QtBot) -> None:
         bar, _parent = self._shown_bar(qtbot, 1440)
         assert bar.output_button.text() == OUTPUTS[0][0]
+
+    def test_slice_button_shortens_at_the_last_step_only(self, qtbot: QtBot) -> None:
+        bar, _parent = _top_bar(qtbot)
+        for level in (0, 1, 2):
+            bar._apply_level(level)
+            assert bar.slice_button.text() == "Slice plate"
+        bar._apply_level(3)
+        assert bar.slice_button.text() == "Slice"
+        bar._apply_level(0)
+        assert bar.slice_button.text() == "Slice plate"
 
     def test_compact_menu_switches_workspace(self, qtbot: QtBot) -> None:
         bar, _parent = self._shown_bar(qtbot, MIN_WINDOW_W)
@@ -265,7 +324,7 @@ class TestStartup:
 def test_plate_label() -> None:
     machine = builtin_machine_configs()["bambu_a1_mini"]
     assert plate_label(machine) == "Bambu Lab A1 mini · Textured PEI plate · 180 × 180 mm"
-    assert "Smooth PEI" in plate_label(machine, 1)
+    assert "Smooth PEI" in plate_label(machine, "smooth_pei")
 
 
 def test_default_camera_is_front_left_at_33_degrees() -> None:

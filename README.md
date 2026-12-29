@@ -109,6 +109,8 @@ uv run anticline
 uv run anticline slice project.anticline -o out.gcode
 ```
 
+A project with several build plates: `--plate 2` slices the second one, `--all-plates` writes one file per plate.
+
 ## How it works
 
 Anticline treats the layers as iso-surfaces of a **layer field** rather than as planes ([ADR-0005](docs/adr/0005-layer-field-and-sequence-toolpaths.md)). You mark **anchor** surfaces. The field is laid out so the layers reach each anchor exactly, blend between anchors and flat layers within the limits of the layer height, and stay within what the toolhead can follow. Every feature is then cut from that one field, supports included ([ADR-0019](docs/adr/0019-supports-cut-by-the-layer-field.md)). The toolpath is one ordered sequence of moves; a layer number is only a label.

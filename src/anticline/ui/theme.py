@@ -68,7 +68,7 @@ def stylesheet(t: Tokens = TOKENS) -> str:
 
     Returns:
         A QSS string. Widgets opt into special looks with ``objectName`` (``TopBar``,
-        ``Tab``, ``CompactTabs``, ``PrimaryButton``, ``OutputButton``, ``PanelHeader``,
+        ``Tab``, ``CompactTabs``, ``SliceButton``, ``OutputButton``, ``PanelHeader``,
         ``PanelBody``). Top-bar file buttons paint themselves from the tokens.
     """
     chevron = chevron_path()
@@ -92,9 +92,11 @@ QPushButton#Tab {{ background: transparent; border: 0; border-bottom: 2px solid 
 QPushButton#Tab:checked {{ color: {t.text}; font-weight: 600;
     border-bottom: 2px solid {t.accent}; }}
 QPushButton#Tab:hover:!checked {{ color: {t.text}; }}
-QPushButton#PrimaryButton {{ background: {t.accent}; color: {t.accent_text}; border: 0;
-    border-radius: {t.radius}px; padding: 0 16px; min-height: 30px; font-weight: 600; }}
-QPushButton#PrimaryButton:disabled {{ background: {t.border}; color: {t.text_dim}; }}
+QToolButton#SliceButton {{ background: {t.accent}; color: {t.accent_text}; border: 0;
+    border-radius: {t.radius}px; padding: 0 38px 0 14px; min-height: 30px; font-weight: 600; }}
+QToolButton#SliceButton:disabled {{ background: {t.border}; color: {t.text_dim}; }}
+QToolButton#SliceButton::menu-button {{ border: 0; border-left: 1px solid {t.accent_text};
+    width: 24px; }}
 QToolButton#OutputButton {{ background: transparent; border: 1px solid {t.border};
     border-radius: {t.radius}px; color: {t.text_dim}; padding: 0 36px 0 12px; min-height: 28px; }}
 QToolButton#OutputButton:enabled {{ color: {t.text}; }}

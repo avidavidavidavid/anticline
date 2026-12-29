@@ -52,7 +52,11 @@ class _FakeViewport:
         self.stop_link = visible
 
     def set_bodies(
-        self, bodies: Any, selected: Any = None, slope_limit_deg: float | None = None
+        self,
+        bodies: Any,
+        selected: Any = None,
+        slope_limit_deg: float | None = None,
+        others: Any = None,
     ) -> None:
         self.bodies = tuple(bodies)
         self.slope_limits.append(slope_limit_deg)
@@ -267,7 +271,6 @@ def test_abandoned_result_never_appears(
     qtbot.waitUntil(lambda: "end1" in slicer.log, timeout=5000)
     qtbot.wait(400)  # more than the job timer's interval: any late result would show by now
     assert win._slice is None
-    assert win._sliced_project is None
     assert _vp(win).toolpath is None
     assert warnings_seen == []
     assert win._job is None
@@ -312,7 +315,6 @@ def test_new_slice_starts_at_once_but_works_after_the_abandoned_one(
     qtbot.waitUntil(lambda: win._slice is not None, timeout=60_000)
     qtbot.waitUntil(lambda: win._job is None, timeout=10_000)
     assert slicer.log == ["start1", "end1", "start2", "end2"]
-    assert win._sliced_project is win.project
     assert _vp(win).toolpath is not None
     assert win.top_bar.output_button.isEnabled()
     assert warnings_seen == []
@@ -347,7 +349,6 @@ def test_stopping_twice_in_a_row_still_runs_one_at_a_time(
     assert win._slice is None
     win.slice_now()  # a third one still ends up with a normal result
     qtbot.waitUntil(lambda: win._slice is not None, timeout=60_000)
-    assert win._sliced_project is win.project
 
 
 # ------------------------------------------ 4. another printer drops a finished slice
@@ -372,7 +373,6 @@ def test_choosing_another_printer_drops_a_finished_slice(
     win.machine_combo.setCurrentIndex(win.machine_combo.findData("p1s"))
 
     assert win._slice is None
-    assert win._sliced_project is None
     assert _vp(win).toolpath is None
     assert not win.top_bar.output_button.isEnabled()
     new_limit = win._slope_limit_deg()
@@ -442,7 +442,6 @@ def test_slice_still_finishes_after_harmless_refreshes(
     slicer.real_outcome = _real_outcome(win)
     slicer.release.set()
     qtbot.waitUntil(lambda: win._slice is not None, timeout=60_000)
-    assert win._sliced_project is win.project
 
 
 # --------------------------------------------------- 6. other jobs are not affected

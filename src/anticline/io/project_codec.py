@@ -11,6 +11,9 @@ Context:
     ``body_index`` (which body of that file); the caller keeps the id -> file map.
     Saving renumbers the sources ``src-0``, ``src-1``... in the file, so in-memory ids
     (which may be file names) never reach it; opening returns the file's ids.
+
+    A project with one unnamed plate is written the way it was before there were several
+    plates, so older versions of the app can still open it (ADR-0027).
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Literal
 
+import msgspec
 import numpy as np
 
 from anticline.io.importer import (
@@ -35,12 +39,15 @@ from anticline.io.importer import (
     import_file,
 )
 from anticline.io.project_file import (
+    ONE_PLATE_SCHEMA_VERSION,
     PROJECT_SCHEMA_VERSION,
     BodyDoc,
     GeneratedDoc,
+    PlateDoc,
     ProjectDoc,
     ProjectFileError,
     SettingsDoc,
+    plates_of,
     read_project,
     source_doc,
     write_project,
@@ -99,7 +106,7 @@ def save_project_file(
 
     Args:
         path: Destination file.
-        project: The document (its ``machine_id`` and plate type are saved too).
+        project: The document (its ``machine_id``, plates and active plate are saved too).
         sources: Source id -> file on disk, for every id the bodies refer to.
         settings: Preset selection and edits to store.
         names: Source id -> original file name, where it differs from the file on disk
@@ -114,9 +121,12 @@ def save_project_file(
     warnings: list[str] = []
     file_ids: dict[str, str] = {}  # in-memory source id -> id in the file
     bodies: list[BodyDoc] = []
-    for body in project.plate.bodies:
+    several = len(project.plates) > 1 or bool(project.plates[0].name)
+    numbered = [(i, body) for i, plate in enumerate(project.plates) for body in plate.bodies]
+    for index, body in numbered:
+        plate: int | msgspec.UnsetType = index if several else msgspec.UNSET
         if body.generated is not None:
-            bodies.append(_generated_doc(body, body.generated))
+            bodies.append(_generated_doc(body, body.generated, plate))
             continue
         ref = body.source
         if ref is None or ref.file not in sources:
@@ -141,6 +151,7 @@ def save_project_file(
                 infill_density_pct=body.infill_density_pct,
                 infill_pattern=body.infill_pattern,  # type: ignore[arg-type]  # checked on load
                 wall_loops=body.wall_loops,
+                plate=plate,
             )
         )
     try:
@@ -151,9 +162,15 @@ def save_project_file(
     except OSError as exc:
         raise ProjectFileError(f"a source file could not be read ({exc.strerror or exc})") from exc
     doc = ProjectDoc(
-        schema_version=PROJECT_SCHEMA_VERSION,
+        schema_version=PROJECT_SCHEMA_VERSION if several else ONE_PLATE_SCHEMA_VERSION,
         machine_id=project.machine_id,
-        plate_type=project.plate.plate_type,
+        plate_type=msgspec.UNSET if several else project.plate.plate_type,
+        plates=(
+            tuple(PlateDoc(plate_type=p.plate_type, name=p.name) for p in project.plates)
+            if several
+            else msgspec.UNSET
+        ),
+        active_plate=project.active if several else msgspec.UNSET,
         bodies=tuple(bodies),
         sources=docs,
         settings=settings,
@@ -162,7 +179,7 @@ def save_project_file(
     return warnings
 
 
-def _generated_doc(body: Body, spec: SurfaceSpec) -> BodyDoc:
+def _generated_doc(body: Body, spec: SurfaceSpec, plate: int | msgspec.UnsetType) -> BodyDoc:
     """The file entry for a generated surface: its shape instead of a source (ADR-0021)."""
     return BodyDoc(
         id=body.id,
@@ -183,6 +200,7 @@ def _generated_doc(body: Body, spec: SurfaceSpec) -> BodyDoc:
             height_mm=spec.height_mm,
             direction_deg=spec.direction_deg,
         ),
+        plate=plate,
     )
 
 
@@ -489,9 +507,17 @@ def open_project_file(
                 wall_loops=entry.wall_loops,
             )
         del result
-    bodies = tuple(built[position] for position in sorted(built))
+    on_plate: list[list[Body]] = [[] for _ in plates_of(doc)]
+    for position in sorted(built):
+        number = doc.bodies[position].plate
+        on_plate[number if isinstance(number, int) else 0].append(built[position])
     project = Project(
-        plates=(Plate(bodies=bodies, plate_type=doc.plate_type),), machine_id=doc.machine_id
+        plates=tuple(
+            Plate(bodies=tuple(bodies), plate_type=plate.plate_type, name=clean_text(plate.name))
+            for bodies, plate in zip(on_plate, plates_of(doc), strict=True)
+        ),
+        machine_id=doc.machine_id,
+        active=doc.active_plate if isinstance(doc.active_plate, int) else 0,
     )
     return OpenedProject(project, dict(loaded.sources), doc.settings, tuple(warnings), names)
 
