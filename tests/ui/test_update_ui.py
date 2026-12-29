@@ -772,6 +772,7 @@ def run_main(
         app_module, "load_startup", lambda *_a, **_k: types.SimpleNamespace(warnings=())
     )
     monkeypatch.setattr(app_module, "MainWindow", _FakeWindow)
+    monkeypatch.setattr(app_module, "open_maximized", lambda _window: None)
     monkeypatch.setattr(app_module, "loop", types.SimpleNamespace(run=lambda: None))
     monkeypatch.setattr(
         app_module, "QtCore", types.SimpleNamespace(QTimer=_Timers, QObject=QtCore.QObject)
