@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 
 import msgspec
@@ -15,10 +16,12 @@ from anticline.model.body import Body, body_from_mesh
 from anticline.model.placement import set_position
 from anticline.model.project import Plate
 from anticline.pipeline import (
+    MAX_NAMED_PARTS,
     MachineLimits,
     build_gcode,
     export_gcode_file,
     machine_limits,
+    skipped_parts_message,
     slice_and_check,
 )
 from anticline.post.bambu import PostError, PostSettings
@@ -240,3 +243,36 @@ def test_export_replaces_an_existing_file(tmp_path: Path) -> None:
     out.write_text("old", encoding="ascii")
     gcode = export_gcode_file(result.toolpath, A1, post, "textured_pei", out)
     assert out.read_text(encoding="ascii") == gcode.text
+
+
+def test_skipped_parts_message_empty_for_none() -> None:
+    """No left-out parts, no message."""
+    assert skipped_parts_message(()) == ""
+
+
+def test_skipped_parts_message_singular_and_plural() -> None:
+    """One part reads "1 part is", several read "N parts are"; names are listed."""
+    one = skipped_parts_message(["Lid"])
+    assert "1 part is" in one
+    assert "Lid" in one
+    two = skipped_parts_message(["Lid", "Base"])
+    assert "2 parts are" in two
+    assert "Lid" in two
+    assert "Base" in two
+
+
+def test_skipped_parts_message_caps_the_names() -> None:
+    """At most MAX_NAMED_PARTS names appear, then "and N more"."""
+    names = [f"part{i}" for i in range(MAX_NAMED_PARTS + 3)]
+    text = skipped_parts_message(names)
+    assert "and 3 more" in text
+    assert f"part{MAX_NAMED_PARTS - 1}" in text
+    assert f"part{MAX_NAMED_PARTS}" not in text
+    assert "more" not in skipped_parts_message(names[:MAX_NAMED_PARTS])
+
+
+def test_slice_and_check_reports_the_skipped_part() -> None:
+    """A part beside the bed is left out of the slice and named in the result."""
+    far = dataclasses.replace(_cube(x=400.0), id="far", name="far cube")
+    result, _report = slice_and_check(Plate(bodies=(_cube(), far)), SliceSettings(), A1)
+    assert result.skipped_parts == ("far cube",)

@@ -76,6 +76,12 @@ def stylesheet(t: Tokens = TOKENS) -> str:
 * {{ font-family: {t.font_family}; font-size: {t.font_size_px}px; color: {t.text}; }}
 QMainWindow, QWidget#Central {{ background: {t.bg}; }}
 QWidget#TopBar {{ background: {t.bg}; border-bottom: 1px solid {t.divider}; }}
+QFrame#NoticeBar {{ background: {t.surface}; border: 0; border-left: 4px solid {t.modified};
+    border-bottom: 1px solid {t.divider}; }}
+QFrame#NoticeBar QLabel {{ color: {t.modified_value}; }}
+QToolButton#NoticeClose {{ background: transparent; border: 0; border-radius: 4px;
+    color: {t.text_muted}; font-size: 16px; min-width: 22px; min-height: 22px; }}
+QToolButton#NoticeClose:hover {{ background: {t.surface_hover}; color: {t.text}; }}
 QLabel#AppName {{ font-weight: 600; font-size: 14px; }}
 QToolButton#CompactTabs {{ background: transparent; border: 0; border-bottom: 2px solid {t.accent};
     color: {t.text}; font-weight: 600; padding: 0 26px 0 14px; min-height: 42px; }}
