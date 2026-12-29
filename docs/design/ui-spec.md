@@ -43,7 +43,7 @@
   - **Hover-expanding labels** (owner feedback, 2026-12-05): each of these buttons is icon-only at rest. On hover or keyboard focus it widens over about 220 ms (eased; owner feedback 2026-12-05: 150 ms felt jumpy) to show its name, and collapses when the pointer leaves. **A label only opens if it would not reach the tabs** (owner feedback). The verbose tooltip still appears after the usual delay.
   - The floating plate toolbar stays icon-only, so its neighbours don't shift.
 - **Every button has a verbose hover description** (owner feedback, 2026-12-05): what it does, how to use it, and its shortcut. Example: "Lay flat on face: click any face of the selection to place that face down on the plate (F)".
-- **Centre:** tabs **Prepare | Preview | Printers**, styled as text tabs with an accent underline on the active one. Printers is a placeholder (see below).
+- **Centre:** tabs **Prepare | Preview | Printers**, styled as text tabs with an accent underline on the active one. Printers is described below.
   - **The tabs are fixed at the window's horizontal centre** (owner feedback, 2026-12-05). They don't move when a hover label expands, and they sit in the same place on every workspace. The left and right groups lay out around them; a minimum window width keeps them from overlapping.
   - **Narrow windows** (owner feedback after the first hands-on, 2026-12-05, e.g. a half-screen snap): the bar degrades in steps until nothing overlaps: (1) the three tabs collapse into one "Prepare ▾" button with a workspace menu, still centred; (2) the app name hides; (3) the output button shortens its text ("Export", "Send", "Recipe").
   - **Minimum window size: 720 × 480 px** (logical). Small enough for a half-screen snap on a 1536 × 816 (250 %) display, big enough that nothing clips; the floating panel scrolls below that height.
@@ -112,9 +112,12 @@
   - A thin vertical **"show up to" slider** on the right edge (optional view). It has an **up-arrow icon, not "Z"**, and shows a percentage. It clips by **layer-field level**, so the cut follows the curved layers instead of a flat Z height (owner feedback: "Z" would mislead when layers aren't flat). Flat section planes stay a separate, later tool.
   - The toolhead ghost follows the playhead.
 
-### Printers tab (placeholder)
-- An empty-state card in the viewport area: "Printers is coming soon: send a sliced plate to your printer and open the printer's own web page right here."
-- Later: the printer list, send-to-printer, and the printer's web interface in an embedded browser (FEATURES, phase 5).
+### Printers tab
+- **The selected printer's own web page** (Fluidd or Mainsail) fills the tab ([ADR-0029](../adr/0029-printer-page-in-the-app.md)).
+- **Strip above it:** printer name, address, "not encrypted" for `http`, then Reload, Open in browser and Change address.
+- **Card instead of the page** while there is none: enter the address, connecting, no answer, no page for Bambu Lab printers, or WebView2 missing.
+- **The address** can also be entered at the top of the printer settings (pencil).
+- Later: send to printer, and status of Bambu Lab printers (FEATURES, phase 5).
 
 ## Visual language (starting tokens; Claude Design may refine them)
 | Token | Value | Use |
@@ -139,7 +142,7 @@
 | `scrollbar` | 8 px thin; thumb `rgba(154,163,173,0.35)`, `0.55` on hover; transparent track | every scroll area (owner feedback) |
 
 ## Out of scope for the mockup
-A real 3D render (a stylised static plate is enough), working Printers content, G-code preview data, and menus beyond the top-level actions.
+A real 3D render (a stylised static plate is enough), G-code preview data, and menus beyond the top-level actions.
 
 ## Qt implementation notes
 - Tokens become one Qt stylesheet (QSS) plus a small palette module. No colours hard-coded in widgets.
