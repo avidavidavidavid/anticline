@@ -257,6 +257,12 @@ class _FakeViewport:
     def set_machine(self, *_args: Any) -> None:
         pass
 
+    def set_plates(self, *_args: Any) -> None:
+        pass
+
+    def frame_plates(self, covered_px: float = 0.0) -> None:
+        pass
+
     # S8-lite preview: record what the window asked for.
     preview = False
     toolpath: Any = None
@@ -757,6 +763,7 @@ def test_toolbar_buttons_follow_the_selection(window_with_models: window_module.
         "lay_flat",
         "anchor_face",
         "add_surface",
+        "plates",
         "drop",
         "delete",
     }
@@ -987,7 +994,7 @@ def test_restoring_settings_reports_what_it_cannot_apply(
     assert "'no_such_key' is not known here" in problems[2]
     assert win.session.value("wall_loops") == 2  # the old edit is gone, the bad one refused
     assert win.session.value("sparse_infill_density_pct") == 25
-    assert win._restore_machine("unknown_printer", "x")[0].startswith("Printer 'unknown_printer'")
+    assert win._restore_machine("unknown_printer")[0].startswith("Printer 'unknown_printer'")
 
 
 def test_closing_removes_the_session_folder(
@@ -1292,7 +1299,6 @@ def test_a_plate_change_drops_the_slice(
     _move_first(win)
     assert _fake(win).toolpath is None
     assert win._slice is None
-    assert win._sliced_project is None
     assert win.preview_slider.maximum() == 0
     assert win.preview_slider.minimum() == 0
 
@@ -1945,7 +1951,6 @@ def test_dropping_the_slice_clears_the_red_marks(
     win._drop_slice()
     marks = np.asarray(_fake(win).violations)
     assert marks.shape == (0, 3)
-    assert win._safety is None
     assert win._slice is None
     assert not any(line.startswith("Safety check") for line in win._preview_card())
 
@@ -2249,10 +2254,10 @@ def _with_fake_slice(win: window_module.MainWindow) -> Any:
         part_volume_mm3=1.0,
         support_skipped_curved=False,
         support_blocked_mm2=0.0,
+        skipped_parts=(),
     )
-    win._slice = cast(Any, result)
-    win._sliced_project = win.project
-    win._safety = None
+    win._slices = [window_module.PlateSlice(win.project.plate.bodies, cast(Any, result))]
+    win._show_slice()
     win.preview_slider.setMaximum(2)
     win.preview_slider.setValue(1)
     return result

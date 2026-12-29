@@ -62,6 +62,12 @@ class _FakeViewport:
     def set_machine(self, *_args: Any) -> None:
         pass
 
+    def set_plates(self, *_args: Any) -> None:
+        pass
+
+    def frame_plates(self, covered_px: float = 0.0) -> None:
+        pass
+
     def set_preview(self, *_args: Any) -> None:
         pass
 

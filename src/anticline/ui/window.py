@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Literal
 
@@ -71,6 +72,7 @@ from anticline.model.placement import (
     set_rotation,
     set_scale,
 )
+from anticline.model.plate_layout import settle
 from anticline.model.primitives import (
     SHAPE_LABELS,
     Shape,
@@ -80,11 +82,12 @@ from anticline.model.primitives import (
     with_parameter,
     with_spec,
 )
-from anticline.model.project import History, Plate, Project
+from anticline.model.project import MAX_PLATES, History, Plate, Project, showing_change
 from anticline.model.transform import Transform
 from anticline.pipeline import (
     export_gcode_file,
     machine_limits,
+    plate_gcode_path,
     skipped_parts_message,
     slice_and_check,
 )
@@ -169,14 +172,52 @@ PLACEHOLDERS: Final = {
 }
 
 
-def plate_label(machine: MachineConfig, plate_index: int = 0) -> str:
-    """Text of the label under the plate.
+MAX_PLATE_NAME_CHARS: Final = 40
+"""Longest plate name that can be typed; longer ones from a file are cut on the label."""
 
-    Example: "Bambu Lab A1 mini · Textured PEI plate · 180 × 180 mm".
+
+def offered_plate_type(machine: MachineConfig, name: str) -> str:
+    """``name`` if the machine has that plate type, else its first one."""
+    return name if any(plate.name == name for plate in machine.plates) else machine.plates[0].name
+
+
+def plate_label(machine: MachineConfig, plate_type: str = "", name: str = "") -> str:
+    """Text of the label under a plate.
+
+    Args:
+        machine: The printer.
+        plate_type: The plate's type; one the machine doesn't have shows its first type.
+        name: What the plate is called, shown first; empty for the only plate.
+
+    Example: "Plate 2 · Bambu Lab A1 mini · Textured PEI plate · 180 × 180 mm".
     """
-    plate = machine.plates[plate_index]
+    kind = offered_plate_type(machine, plate_type)
+    label = next(plate.label for plate in machine.plates if plate.name == kind)
     v = machine.build_volume
-    return f"{machine.name} · {plate.label} · {v.x_mm:g} × {v.y_mm:g} mm"
+    text = f"{machine.name} · {label} · {v.x_mm:g} × {v.y_mm:g} mm"
+    if len(name) > MAX_PLATE_NAME_CHARS:
+        name = name[: MAX_PLATE_NAME_CHARS - 1] + "…"
+    return f"{name} · {text}" if name else text
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class PlateSlice:
+    """One plate's finished slice, kept until the plate, a setting or the printer changes.
+
+    Attributes:
+        bodies: What was sliced. Bodies are immutable, so a plate with the same bodies
+            still has this toolpath; renaming it or choosing its type changes nothing.
+        result: The toolpath and its numbers.
+        report: What the export gate found, or None if it didn't run.
+        seconds: How long slicing and the gate took, or None if unknown.
+        estimate: Print time and filament, or None if they couldn't be worked out.
+    """
+
+    bodies: tuple[Body, ...]
+    result: SliceResult
+    report: SafetyReport | None = None
+    seconds: float | None = None
+    estimate: PrintEstimate | None = None
 
 
 IMPORT_FILTER: Final = (
@@ -482,6 +523,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._primary: str | None = None
         self._also_selected: list[str] = []
         self.viewport.on_pick = self._picked
+        self.viewport.on_pick_plate = self.activate_plate
         self.viewport.on_pick_extend = self._picked_extend
         self.viewport.on_hover = self._hovered
         self.viewport.on_hover_face = self._hovered_face
@@ -491,12 +533,15 @@ class MainWindow(QtWidgets.QMainWindow):
         # (ADR-0003 allows a single screen-present canvas).
         self._page_index = {"Prepare": 0, "Preview": 0}
         self._workspace = "Prepare"
-        self._slice: SliceResult | None = None
-        self._slice_seconds: float | None = None  # how long the shown slice took
+        self._slices: list[PlateSlice] = []  # every plate keeps its own (ADR-0027)
+        self._shown: PlateSlice | None = None  # the one on the canvas
+        self._slicing: tuple[Body, ...] | None = None  # the plate being sliced
+        self._slice_queue: list[tuple[Body, ...]] = []  # Slice all: the plates after it
+        self._slice_all_problems: list[str] | None = None  # None: not slicing all plates
+        self._progress = ""  # the running job's message, for the info card
+        self._left_out = ""  # what the notice strip said last
         self._job_started = 0.0  # perf_counter time the running job began
         self._color_mode = "feature"  # Preview colouring (S17): feature, height or flow
-        self._sliced_project: Project | None = None
-        self._safety: SafetyReport | None = None
         for name, text in PLACEHOLDERS.items():
             label = QtWidgets.QLabel(text)
             label.setObjectName("Caption")
@@ -543,6 +588,19 @@ class MainWindow(QtWidgets.QMainWindow):
         surface_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
         # No menu arrow under the icon (owner, 2026-12-21): the tooltip says it's a menu.
         surface_button.setStyleSheet("QToolButton::menu-indicator { image: none; width: 0px; }")
+        plates_button = tb.add_button(
+            "plates",
+            svg_icon("plates", muted),
+            "Plates: add, name or remove a build plate. Click a plate to work on it; drag a "
+            "part onto another plate to move it there",
+        )
+        plates_menu = QtWidgets.QMenu(plates_button)
+        plates_menu.addAction("Add plate", self.add_plate)
+        self.rename_plate_action = plates_menu.addAction("Rename plate…", self.rename_plate)
+        self.remove_plate_action = plates_menu.addAction("Remove plate", self.remove_plate)
+        plates_button.setMenu(plates_menu)
+        plates_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
+        plates_button.setStyleSheet("QToolButton::menu-indicator { image: none; width: 0px; }")
         tb.add_button("drop", svg_icon("drop", muted), "Drop to plate: rest the part on the plate")
         tb.add_button("delete", svg_icon("delete", muted), "Delete the selected part (Delete)")
         tb.buttons["import"].clicked.connect(self.import_models)
@@ -599,21 +657,22 @@ class MainWindow(QtWidgets.QMainWindow):
         buttons["settings"].clicked.connect(self.open_preferences)
         self.top_bar.mark.clicked.connect(self._show_app_menu)
         self.top_bar.slice_button.clicked.connect(self.slice_now)
+        self.top_bar.slice_plate_action.triggered.connect(self.slice_now)
+        self.top_bar.slice_all_action.triggered.connect(self.slice_all)
         QtGui.QShortcut(QtGui.QKeySequence("Ctrl+R"), self).activated.connect(self.slice_now)
         # Export G-code: the output button's main part and the first menu entry.
         self.top_bar.output_button.clicked.connect(self.export_gcode)
         self.top_bar.output_actions[0].triggered.connect(self.export_gcode)
-        self.top_bar.output_actions[1].triggered.connect(self.export_air_print)
+        self.top_bar.output_actions[1].triggered.connect(self.export_all_plates)
+        self.top_bar.output_actions[2].triggered.connect(self.export_air_print)
         QtGui.QShortcut(QtGui.QKeySequence("Ctrl+E"), self).activated.connect(self.export_gcode)
         self.top_bar.output_button.setEnabled(False)  # nothing to export until sliced
         # One background job at a time (import, open), polled from the UI thread.
         self._job: concurrent.futures.Future[Any] | None = None
         self._job_done: Callable[[Any], None] | None = None
         self._job_cancel = threading.Event()
-        # The running slice (it is then also ``_job``) and the plate it is for. A slice
-        # the user stopped may need a moment to notice; the window doesn't wait for it,
-        # but the next slice does (``_let_go_of_slice``).
-        self._slicing: Project | None = None
+        # A slice the user stopped may need a moment to notice; the window doesn't wait
+        # for it, but the next slice does (``_let_go_of_slice``).
         self._ending_slice: concurrent.futures.Future[Any] | None = None
         self._job_timer = QtCore.QTimer(self)
         self._job_timer.setInterval(100)
@@ -624,10 +683,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self._source_names: dict[str, str] = {}
         self._sources: dict[str, Path] = {
             b.source.file: DEV_MODELS_DIR / b.source.file
-            for b in startup.project.plate.bodies
+            for b in startup.project.bodies
             if b.source is not None and (DEV_MODELS_DIR / b.source.file).is_file()
         }
-        self._counter = len(startup.project.plate.bodies)
+        self._counter = len(startup.project.bodies)
         self._clipboard: tuple[Body, ...] = ()  # Copy/Paste (Ctrl+C / Ctrl+V)
         self._project_path: Path | None = None
         self._saved_project: Project = self.history.present
@@ -903,12 +962,24 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def refresh_project(self) -> None:
         """Push the current project and selection into the viewport, list and card."""
-        stopped = self._slicing is not None and self._slicing is not self.project
-        if stopped or (self._slice is not None and self._sliced_project is not self.project):
-            self._drop_slice()  # the plate changed: the toolpath no longer matches it
-        bodies = self.project.plate.bodies
+        project = self.project
+        plates = [plate.bodies for plate in project.plates]
+        # An edit of a plate that is being sliced, or waits for it, makes that pointless.
+        run = [] if self._slicing is None else [self._slicing, *self._slice_queue]
+        stopped = any(bodies not in plates for bodies in run)
+        if stopped and self._let_go_of_slice():
+            log.info("slicing stopped: a plate changed")
+        self._slices = [s for s in self._slices if s.bodies in plates]
+        self._show_slice()
+        bodies = project.plate.bodies
         self._prune_selection({b.id for b in bodies})
-        self.viewport.set_bodies(bodies, self._selection_arg(), self._slope_limit_deg())
+        self._show_plates()
+        self.viewport.set_bodies(
+            bodies,
+            self._selection_arg(),
+            self._slope_limit_deg(),
+            {i: p.bodies for i, p in enumerate(project.plates) if i != project.active},
+        )
         self.object_list.blockSignals(True)
         self.object_list.clear()
         for body in bodies:
@@ -929,7 +1000,11 @@ class MainWindow(QtWidgets.QMainWindow):
             self.object_list.item(row).setSelected(body_id in chosen)
         self.object_list.blockSignals(False)
         fit_list_height(self.object_list)
-        self.objects.set_summary(f"{len(bodies)} parts")
+        several = len(project.plates) > 1
+        on = f" on plate {project.active + 1}" if several else ""
+        parts = "1 part" if len(bodies) == 1 else f"{len(bodies)} parts"
+        self.objects.set_summary(f"{parts}{on}")
+        self.remove_plate_action.setEnabled(several)
         name = self._project_path.name if self._project_path is not None else "untitled"
         self.setWindowTitle(f"{name}{'*' if self.dirty else ''} \u2014 Anticline")
         self.panel.refit()
@@ -948,20 +1023,113 @@ class MainWindow(QtWidgets.QMainWindow):
             self.viewport.set_info([f"{SLICE_STOPPED} The plate changed."])
 
     def commit(self, project: Project) -> None:
-        """Make ``project`` current (recorded for undo) and redraw."""
-        log.debug("edit: %d bodies on the plate", len(project.plate.bodies))
+        """Make ``project`` current (recorded for undo) and redraw.
+
+        Context:
+            ADR-0027: a part lies on the plate it is over. Bodies this edit placed over
+            another plate move there in the same undo step, and the plate the selected
+            part is on becomes the active one.
+        """
+        before = {b.id: b for b in self.project.bodies}
+        placed = {b.id for b in project.bodies if before.get(b.id) is not b}
+        project = settle(project, placed, self._bed_size_mm())
+        if self.selected_id in placed:
+            project = project.with_active(project.plate_index(self.selected_id))
+        log.debug("edit: %d bodies on plate %d", len(project.plate.bodies), project.active + 1)
         self.history.push(project)
         self.refresh_project()
 
     def undo(self) -> None:
-        """Go back one edit."""
-        self.history.undo()
+        """Go back one edit, on the plate it was made on."""
+        before = self.project
+        self.history.replace(showing_change(before, self.history.undo()))
         self.refresh_project()
 
     def redo(self) -> None:
-        """Re-apply an undone edit."""
-        self.history.redo()
+        """Re-apply an undone edit, on the plate it was made on."""
+        before = self.project
+        self.history.replace(showing_change(before, self.history.redo()))
         self.refresh_project()
+
+    # ------------------------------------------------------------------ plates (ADR-0027)
+    def _bed_size_mm(self) -> tuple[float, float]:
+        volume = self._current_machine().build_volume
+        return volume.x_mm, volume.y_mm
+
+    def _show_plates(self) -> None:
+        """Lay out the plates in the viewport and show the active one's type in the panel."""
+        project = self.project
+        self.viewport.set_plates(self._plate_labels(), project.active)
+        kind = offered_plate_type(self._current_machine(), project.plate.plate_type)
+        self.plate_combo.blockSignals(True)
+        self.plate_combo.setCurrentIndex(self.plate_combo.findData(kind))
+        self.plate_combo.blockSignals(False)
+
+    def _frame_plates(self) -> None:
+        """Show all plates at once, beside the settings panel that floats over the canvas."""
+        self.viewport.frame_plates(VIEWPORT_INSET + self.panel.width())
+
+    def _plate_labels(self) -> list[str]:
+        """The text under each plate; a project's only plate is named if the user named it."""
+        project, machine = self.project, self._current_machine()
+        several = len(project.plates) > 1
+        return [
+            plate_label(
+                machine, plate.plate_type, project.plate_label(i) if several else plate.name
+            )
+            for i, plate in enumerate(project.plates)
+        ]
+
+    def activate_plate(self, index: int) -> None:
+        """Work on another plate: the one that is edited, sliced and exported from now on.
+
+        Not an edit: there is nothing to undo or to save.
+        """
+        if index == self.project.active:
+            return
+        self.arm_lay_flat(False)
+        self.arm_anchor_face(False)
+        self.selected_id = None
+        self.history.replace(self.project.with_active(index))
+        self.refresh_project()
+        self.set_scope("Global")
+
+    def add_plate(self) -> None:
+        """Add an empty plate after the others and work on it (undoable).
+
+        Parts beside the bed that lie where the new plate comes move onto it.
+        """
+        if len(self.project.plates) >= MAX_PLATES:
+            inform(self, "Plates", f"A project can have {MAX_PLATES} plates at most.")
+            return
+        project = self.project.with_new_plate()
+        everything = {b.id for b in project.bodies}
+        project = settle(project, everything, self._bed_size_mm(), onto=project.active)
+        self.selected_id = None
+        self.commit(project)
+        self._frame_plates()
+        self.set_scope("Global")
+
+    def remove_plate(self) -> None:
+        """Remove the active plate with everything on it (undoable)."""
+        if len(self.project.plates) == 1:
+            return
+        self.selected_id = None
+        self.commit(self.project.without_plate(self.project.active))
+        self.set_scope("Global")
+
+    def rename_plate(self) -> None:
+        """Ask for the active plate's name; an empty one brings its number back (undoable)."""
+        project = self.project
+        name, ok = QtWidgets.QInputDialog.getText(
+            self,
+            "Rename plate",
+            "Name of this plate (empty: its number)",
+            text=project.plate.name,
+        )
+        if ok:
+            name = clean_text(name, MAX_PLATE_NAME_CHARS)
+            self.commit(project.with_plate(dataclasses.replace(project.plate, name=name)))
 
     def delete_selected(self) -> None:
         """Remove the selected bodies (one undoable step)."""
@@ -987,8 +1155,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
         Each paste goes the copied group's footprint width plus ``PASTE_GAP_MM`` to the
         right of the previous one, so repeated pastes line up instead of stacking, and
-        the copies keep their places relative to each other. A copy that ends up
-        off the bed is left out of the slice, with a warning.
+        the copies keep their places relative to each other. On another plate than the
+        originals', the first copy goes to the same place as on theirs. A copy that ends
+        up off the bed is left out of the slice, with a warning.
         """
         originals = self._clipboard
         if not originals:
@@ -996,7 +1165,10 @@ class MainWindow(QtWidgets.QMainWindow):
         plate = self.project.plate
         lows, highs = zip(*(b.world_bounds() for b in originals), strict=True)
         shift = float(max(h[0] for h in highs) - min(lo[0] for lo in lows)) + PASTE_GAP_MM
-        taken = {b.id for b in plate.bodies}
+        elsewhere = {b.id for p in self.project.plates if p is not plate for b in p.bodies}
+        if {b.id for b in originals} <= elsewhere:
+            shift = 0.0  # the originals are on another plate: nothing here to stack on
+        taken = {b.id for b in self.project.bodies}
         copies: list[Body] = []
         for original in originals:
             body_id = self._new_id("body", taken)
@@ -1008,10 +1180,11 @@ class MainWindow(QtWidgets.QMainWindow):
                 )
             )
             plate = plate.with_body(copies[-1])
-        self._clipboard = tuple(copies)
         self.selected_id = copies[-1].id
         self._also_selected = [c.id for c in copies[:-1]]
         self.commit(self.project.with_plate(plate))
+        # As placed: a copy over another plate now has that plate's coordinates.
+        self._clipboard = tuple(self.project.body(c.id) for c in copies)
 
     def duplicate_selected(self) -> None:
         """Copy and paste the selected bodies in one step (Ctrl+D)."""
@@ -1043,6 +1216,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._job, self._job_done = job, done
         self._job_cancel = threading.Event()
         self._job_started = time.perf_counter()
+        self._progress = message
         log.debug("job started: %s", message)
         threading.Thread(target=run, name="anticline-job", daemon=True).start()
         self.viewport.set_info([message])
@@ -1070,6 +1244,7 @@ class MainWindow(QtWidgets.QMainWindow):
         """Forget the current job and clear every sign of it: cursor, logo, stop link."""
         self._job_timer.stop()
         self._job, self._job_done, self._slicing = None, None, None
+        self._progress = ""
         QtWidgets.QApplication.restoreOverrideCursor()
         self.top_bar.mark.set_busy(False)
         self.viewport.set_stop_link(False)
@@ -1082,8 +1257,9 @@ class MainWindow(QtWidgets.QMainWindow):
             supports took a minute on a laptop, with the logo still moving and
             "Stopping…" on screen. The result isn't wanted any more, so nobody has
             to wait for it: the thread ends by itself and its result is dropped. The
-            next slice starts only after it has ended (``slice_now``), so two never
-            compete for memory.
+            next slice starts only after it has ended (``_start_slice``), so two never
+            compete for memory. Plates that waited for their turn (Slice all) are
+            dropped too; plates already sliced keep their results.
 
         Returns:
             True if a slice was running.
@@ -1093,6 +1269,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return False
         self._job_cancel.set()
         self._ending_slice = job
+        self._slice_queue, self._slice_all_problems = [], None
         self._end_job()
 
         def ended(future: concurrent.futures.Future[Any]) -> None:  # on the slicing thread
@@ -1174,7 +1351,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     f"{path.name}: imported, but not kept for saving ({exc.strerror or exc})"
                 )
             bodies = []
-            taken = {b.id for b in plate.bodies}
+            taken = {b.id for b in (*project.bodies, *plate.bodies)}
             for index, imported in enumerate(outcome.bodies):
                 body_id = self._new_id("body", taken)
                 taken.add(body_id)
@@ -1221,7 +1398,7 @@ class MainWindow(QtWidgets.QMainWindow):
             placement = Transform.identity().with_translation(
                 (volume.x_mm / 2.0, volume.y_mm / 2.0, 10.0)
             )
-        body_id = self._new_id("surface", {b.id for b in plate.bodies})
+        body_id = self._new_id("surface", {b.id for b in self.project.bodies})
         body = surface_body(spec, body_id).with_transform(placement)
         self.commit(self.project.with_plate(plate.with_body(body)))
         self.select(body_id)
@@ -1275,8 +1452,8 @@ class MainWindow(QtWidgets.QMainWindow):
     # ------------------------------------------------------------------ project files
     @property
     def dirty(self) -> bool:
-        """True if the plate changed since it was opened or saved."""
-        return self.project is not self._saved_project
+        """True if the project changed since it was opened or saved."""
+        return self.project != self._saved_project  # equal if only another plate is active
 
     def _settings_doc(self) -> SettingsDoc:
         s = self.session
@@ -1292,12 +1469,13 @@ class MainWindow(QtWidgets.QMainWindow):
         )
 
     def _project_to_save(self) -> Project:
-        """The plate as saved: with the printer and plate type chosen in the panel."""
-        plate_type = self.plate_combo.currentData()
-        plate = self.project.plate
-        if isinstance(plate_type, str):
-            plate = dataclasses.replace(plate, plate_type=plate_type)
-        return dataclasses.replace(self.project.with_plate(plate), machine_id=self._machine_id)
+        """The project as saved: for the printer in the panel, with plate types it has."""
+        machine = self._current_machine()
+        plates = tuple(
+            dataclasses.replace(p, plate_type=offered_plate_type(machine, p.plate_type))
+            for p in self.project.plates
+        )
+        return dataclasses.replace(self.project, plates=plates, machine_id=self._machine_id)
 
     def _restore_settings(self, settings: SettingsDoc) -> list[str]:
         """Apply a project's presets and edits, replacing the current ones.
@@ -1306,15 +1484,12 @@ class MainWindow(QtWidgets.QMainWindow):
         """
         return apply_settings(self.session, settings)
 
-    def _restore_machine(self, machine_id: str, plate_type: str) -> list[str]:
-        """Select the project's printer and plate type in the panel, if known."""
+    def _restore_machine(self, machine_id: str) -> list[str]:
+        """Select the project's printer in the panel, if known."""
         index = self.machine_combo.findData(machine_id)
         if index < 0:
             return [f"Printer {machine_id!r} is not set up here; kept the current one"]
         self.machine_combo.setCurrentIndex(index)
-        plate_index = self.plate_combo.findData(plate_type)
-        if plate_index >= 0:
-            self.plate_combo.setCurrentIndex(plate_index)
         return []
 
     def save_project(self) -> bool:
@@ -1365,14 +1540,14 @@ class MainWindow(QtWidgets.QMainWindow):
             self.open_project_path(Path(name), ask=False)
 
     def _may_replace_plate(self) -> bool:
-        """True unless the plate has unsaved changes and the user says no."""
+        """True unless the project has unsaved changes and the user says no."""
         return not (
             self.dirty
-            and self.project.plate.bodies
+            and self.project.bodies
             and not confirm(
                 self,
                 "Open project",
-                "The current plate has unsaved changes. Open another project anyway?",
+                "The current project has unsaved changes. Open another one anyway?",
             )
         )
 
@@ -1387,7 +1562,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         Args:
             path: The project file.
-            ask: Ask first if the plate has unsaved changes.
+            ask: Ask first if the current project has unsaved changes.
         """
         if self._job is not None or (ask and not self._may_replace_plate()):
             return
@@ -1414,16 +1589,17 @@ class MainWindow(QtWidgets.QMainWindow):
         problems = list(result.warnings)
         # The old plate and its undo history go, so its sources can too.
         self._replace_sources(result.sources, result.source_names)
-        problems += self._restore_machine(
-            result.project.machine_id, result.project.plate.plate_type
-        )
+        problems += self._restore_machine(result.project.machine_id)
         problems += self._restore_settings(result.settings)
         self._after_preset_change()
+        several = max(len(p.plates) for p in (self.project, result.project)) > 1
         self.history = History(result.project)
         self._saved_project = result.project
         self._project_path = path
         self.selected_id = None
         self.refresh_project()
+        if several:  # the view was for other plates than these
+            self._frame_plates()
         self.set_scope("Global")
         if problems:
             warn(self, "Open project", "\n".join(problems))
@@ -1434,23 +1610,29 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         if (
             self.dirty
-            and self.project.plate.bodies
+            and self.project.bodies
             and not confirm(
                 self,
                 "New project",
-                "The current plate has unsaved changes. Start a new one anyway?",
+                "The current project has unsaved changes. Start a new one anyway?",
             )
         ):
             return
-        empty = Project(plates=(Plate(),), machine_id=self.project.machine_id)
+        empty = Project(
+            plates=(Plate(plate_type=self.project.plate.plate_type),),
+            machine_id=self.project.machine_id,
+        )
         # Session copies belong to the old plate; files outside the session stay.
         outside = {k: v for k, v in self._sources.items() if self._session_folder(v) is None}
         self._replace_sources(outside, {})
+        several = len(self.project.plates) > 1
         self.history = History(empty)
         self._saved_project = empty
         self._project_path = None
         self.selected_id = None
         self.refresh_project()
+        if several:
+            self._frame_plates()
         self.set_scope("Global")
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:  # noqa: N802
@@ -1492,7 +1674,17 @@ class MainWindow(QtWidgets.QMainWindow):
         self._also_selected = kept[:-1]
 
     def select(self, body_id: str | None) -> None:
-        """Select a body (or nothing) and switch the panel to Objects (or back to Global)."""
+        """Select a body (or nothing) and switch the panel to Objects (or back to Global).
+
+        A body on another plate makes that plate active first.
+        """
+        project = self.project
+        if body_id is not None and body_id not in {b.id for b in project.plate.bodies}:
+            elsewhere = [
+                i for i, p in enumerate(project.plates) if body_id in {b.id for b in p.bodies}
+            ]
+            if elsewhere:
+                self.history.replace(project.with_active(elsewhere[0]))
         self.selected_id = body_id
         if body_id is None:
             self.arm_lay_flat(False)
@@ -1512,12 +1704,16 @@ class MainWindow(QtWidgets.QMainWindow):
         """Shift+click: add the body to the selection, or take it out if it's in.
 
         The face tools (anchor faces, lay flat) take Shift+clicks as plain clicks,
-        and Shift+click on empty space leaves the selection alone.
+        and Shift+click on empty space leaves the selection alone. A selection is on one
+        plate, so a part on another plate is selected alone.
         """
         if self._anchor_armed or self._lay_flat_armed:
             self._picked(body_id, triangle)
             return
         if body_id is None:
+            return
+        if self.project.plate_index(body_id) != self.project.active:
+            self.select(body_id)
             return
         ids = self.selected_ids
         self._set_selection([i for i in ids if i != body_id] if body_id in ids else [*ids, body_id])
@@ -1532,6 +1728,8 @@ class MainWindow(QtWidgets.QMainWindow):
             if body_id is None or triangle is None:
                 self.arm_anchor_face(False)
                 return
+            if self.project.plate_index(body_id) != self.project.active:
+                self.select(body_id)  # it is on another plate: go there first
             self.selected_id = body_id
             limit = self._anchor_slope_limit_deg()
             self.commit(
@@ -1683,7 +1881,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._clear_anchor_preview()
             return
         try:
-            body = self.project.plate.body(body_id)
+            body = self.project.body(body_id)
         except KeyError:
             self._clear_anchor_preview()
             return
@@ -1833,13 +2031,13 @@ class MainWindow(QtWidgets.QMainWindow):
             self.viewport.set_info(self._preview_card())  # slice numbers, not parts
             return
         if body_id is None:
-            self.viewport.set_info(None)
+            self.viewport.set_info([self._progress] if self._slicing is not None else None)
             return
         if len(self.selected_ids) > 1:
             self.viewport.set_info(self._group_card())
             return
         try:
-            body = self.project.plate.body(body_id)
+            body = self.project.body(body_id)
         except KeyError:
             self.viewport.set_info(None)
             return
@@ -1921,6 +2119,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "Machine": self._machine_id,
             "Project": self._project_path.name if self._project_path is not None else "untitled",
             "Workspace": self._workspace,
+            "Plate": f"{self.project.active + 1} of {len(self.project.plates)}",
             "Bodies": f"{len(plate.bodies)} ({len(self.selected_ids)} selected)",
             "Sliced": "yes" if self._slice is not None else "no",
         }
@@ -1961,7 +2160,8 @@ class MainWindow(QtWidgets.QMainWindow):
             return lines
         if body.role is not Role.ANCHOR:
             return lines
-        parts = [b for b in printable_bodies(self.project.plate) if b.id != body.id]
+        plate = self.project.plates[self.project.plate_index(body.id)]
+        parts = [b for b in printable_bodies(plate) if b.id != body.id]
         spans = self._cached_spans(body, parts)
         if not spans:
             return ["Warning: not inside any part; ignored when slicing"]
@@ -2005,13 +2205,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.printer.set_summary(entry_for(self._startup.system, self._machine_id).name)
 
     def _machine_changed(self, index: int) -> None:
-        """Switch to another printer; a slice, finished or running, was for the old one."""
+        """Switch to another printer; slices, finished or running, were for the old one."""
         stopped = self._slicing is not None
         self._drop_slice()
         self._machine_id = str(self.machine_combo.itemData(index))
         self._refresh_machine_fields()
         machine = self._current_machine()
-        self.viewport.set_machine(machine, plate_label(machine))
+        self.viewport.set_machine(machine, self._plate_labels(), self.project.active)
         if self._toolhead_loaded:
             self._show_toolhead_for(machine)  # its head and clearance cone, not the last one's
         self.refresh_project()  # the slope limit and the info card depend on the printer
@@ -2031,9 +2231,11 @@ class MainWindow(QtWidgets.QMainWindow):
         )
 
     def _plate_changed(self, index: int) -> None:
-        if index >= 0:
-            machine = self._current_machine()
-            self.viewport.set_machine(machine, plate_label(machine, index))
+        """Another plate type was chosen for the active plate (undoable, saved with it)."""
+        kind = self.plate_combo.itemData(index)
+        if isinstance(kind, str):
+            plate = dataclasses.replace(self.project.plate, plate_type=kind)
+            self.commit(self.project.with_plate(plate))
 
     def show_workspace(self, name: str) -> None:
         """Switch the main area to Prepare, Preview or Printers.
@@ -2122,8 +2324,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.color_combo.blockSignals(True)
             self.color_combo.setCurrentIndex(index)
             self.color_combo.blockSignals(False)
-        if self._slice is not None:
-            self.viewport.set_toolpath(self._slice.toolpath, mode)
+        if self._shown is not None:
+            self.viewport.set_toolpath(self._shown.result.toolpath, mode)
             self.viewport.show_up_to(self.preview_slider.value())
         if self._workspace == "Preview":
             self.viewport.set_info(self._preview_card())
@@ -2205,19 +2407,62 @@ class MainWindow(QtWidgets.QMainWindow):
             self.refresh_project()
 
     def slice_now(self) -> None:
-        """Slice the plate in the background (Slice plate, Ctrl+R), then show Preview."""
+        """Slice the active plate in the background (Slice plate, Ctrl+R), then show Preview."""
+        if self._job is None:
+            self._slice_all_problems = None
+            self._start_slice(self.project.active)
+
+    def slice_all(self) -> None:
+        """Slice every plate that has parts on it, one after the other, then show Preview.
+
+        Context:
+            Owner (2026-12-28): "Slice all" is the second option of the Slice button,
+            like in Orca. Plates that are already sliced are skipped. A plate that
+            can't be sliced doesn't stop the others; the problems are shown at the end.
+        """
         if self._job is not None:
             return
+        filled = [plate.bodies for plate in self.project.plates if plate.bodies]
+        if not filled:
+            warn(self, "Slice all", "There is nothing on the plates.")
+            return
+        self._slice_all_problems = []
+        done = [s.bodies for s in self._slices]
+        self._slice_queue = [bodies for bodies in filled if bodies not in done]
+        self._slice_next()
+
+    def _slice_next(self) -> None:
+        """Slice the next plate of Slice all, or wrap up if there is none left."""
+        project = self.project
+        if self._slice_queue:
+            bodies = self._slice_queue.pop(0)
+            # An edit of a waiting plate ends the run, so the plate is still there.
+            self._start_slice([plate.bodies for plate in project.plates].index(bodies))
+            return
+        problems, self._slice_all_problems = self._slice_all_problems or [], None
+        if self._slice_of(project.plate) is None:
+            # Show a plate that has something to show.
+            sliced = [i for i, p in enumerate(project.plates) if self._slice_of(p) is not None]
+            if sliced:
+                self.activate_plate(sliced[0])
+        if self._slices:
+            self.show_workspace("Preview")
+        if problems:
+            warn(self, "Slice all", "\n\n".join(problems))
+
+    def _start_slice(self, index: int) -> None:
+        """Slice one plate of the project in the background; ``_sliced`` gets the result."""
+        project = self.project.with_active(index)
         try:
             settings = SliceSettings.from_values(self.session.resolved().values)
         except (KeyError, TypeError) as exc:
+            self._slice_queue, self._slice_all_problems = [], None
             warn(self, "Slice", f"The settings can't be used for slicing: {exc}")
             return
         try:
             post: PostSettings | None = PostSettings.from_values(self.session.resolved().values)
         except (KeyError, TypeError, ValueError):
             post = None  # no estimate box; slicing itself doesn't need these settings
-        project = self.project
         machine = self._current_machine()
         started = time.perf_counter()
         # The job's own cancel event: "[stop slicing]" sets it (_stop_slicing).
@@ -2232,6 +2477,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 return outcome
             return (*outcome, _estimate_safely(outcome[0].toolpath, machine, post))
 
+        which = f" plate {index + 1}" if self._slice_all_problems is not None else ""
         started_job = self._start_job(
             job,
             lambda outcome: (
@@ -2241,11 +2487,11 @@ class MainWindow(QtWidgets.QMainWindow):
                 if isinstance(outcome, tuple)
                 else self._sliced(project, outcome)
             ),
-            "Slicing\u2026",
+            f"Slicing{which}\u2026",
         )
         if started_job:
             self._job_cancel = cancel
-            self._slicing = project
+            self._slicing = project.plate.bodies
             self.viewport.set_stop_link(True)
 
     def _maybe_celebrate(self, project: Project) -> None:
@@ -2279,38 +2525,77 @@ class MainWindow(QtWidgets.QMainWindow):
         seconds: float | None = None,
         estimate: PrintEstimate | None = None,
     ) -> None:
-        """Show a finished slice (or why it failed) and its safety report (S10).
+        """Keep a finished slice and show it, or say why it failed.
 
-        ``seconds`` is how long slicing and the export gate took; the Preview card
-        shows it (owner wishlist, 2026-12-06). ``estimate`` fills the boxed estimate
-        in the viewport's top-right corner (print time, filament); None hides it.
+        Args:
+            project: The project as it was sliced; its active plate is the sliced one.
+            result: The slice, or a message.
+            report: The export gate's safety report (S10).
+            seconds: How long slicing and the gate took, for the Preview card (owner
+                wishlist, 2026-12-06).
+            estimate: Print time and filament for the box in the viewport's top-right
+                corner; None hides it.
         """
+        problems, bodies = self._slice_all_problems, project.plate.bodies
         if result == SLICE_STOPPED:
+            self._slice_queue, self._slice_all_problems = [], None
             self.refresh_project()
             self.viewport.set_info([SLICE_STOPPED])
             return
         if isinstance(result, str):
             log.info("slice refused: %s", result)
-            warn(self, "Slice", result)
-            self.refresh_project()
+            if problems is None:
+                warn(self, "Slice", result)
+            else:
+                name = clean_text(project.plate_label(project.active), MAX_PLATE_NAME_CHARS)
+                problems.append(f"{name}: {result}")
+        else:
+            log.info(
+                "sliced: %d layers, %d moves in %s s, safety %s",
+                result.layer_count,
+                len(result.toolpath),
+                "?" if seconds is None else f"{seconds:.2f}",
+                "ok" if report is None or report.ok else f"{report.total} unsafe moves",
+            )
+            if all(plate.bodies != bodies for plate in self.project.plates):
+                return  # the plate changed while slicing; the result is already stale
+            self._slices = [s for s in self._slices if s.bodies != bodies]
+            self._slices.append(PlateSlice(bodies, result, report, seconds, estimate))
+            self._left_out = ""  # a new slice says again what it leaves out
+            self._maybe_celebrate(project)
+        if problems is not None:
+            self._slice_next()
+        elif not isinstance(result, str) and self.project.plate.bodies == bodies:
+            self.show_workspace("Preview")  # refreshes too
             return
-        log.info(
-            "sliced: %d layers, %d moves in %s s, safety %s",
-            result.layer_count,
-            len(result.toolpath),
-            "?" if seconds is None else f"{seconds:.2f}",
-            "ok" if report is None or report.ok else f"{report.total} unsafe moves",
-        )
-        if project is not self.project:
-            return  # the plate changed while slicing; the result is already stale
-        self._slice, self._sliced_project = result, project
-        self._safety = report
-        # Not a popup (owner, 2026-12-28); it stays until this slice is dropped.
-        self.notice.show_text(clean_text(skipped_parts_message(result.skipped_parts), 500))
-        self._maybe_celebrate(project)
-        self._slice_seconds = seconds
-        self.top_bar.output_button.setEnabled(True)
-        self.viewport.set_toolpath(result.toolpath, self._color_mode)
+        self.refresh_project()
+
+    @property
+    def _slice(self) -> SliceResult | None:
+        """The active plate's slice, as shown in Preview, or None."""
+        return self._shown.result if self._shown is not None else None
+
+    def _slice_of(self, plate: Plate) -> PlateSlice | None:
+        """The finished slice of a plate as it is now, or None."""
+        return next((s for s in self._slices if s.bodies == plate.bodies), None)
+
+    def _show_slice(self) -> None:
+        """Put the active plate's slice on the canvas, or clear what was there."""
+        self.top_bar.output_button.setEnabled(bool(self._slices))
+        self._show_left_out()
+        sliced = self._slice_of(self.project.plate)
+        if sliced is self._shown:
+            return
+        self._shown = sliced
+        if sliced is None:
+            self.viewport.set_toolpath(None)
+            self.viewport.set_estimate(None)
+            self.viewport.set_violations(np.zeros((0, 3)))
+            self.preview_slider.setRange(0, 0)
+            self.preview_slider.set_stops(np.zeros(0, dtype=np.int64))
+            return
+        toolpath, report, estimate = sliced.result.toolpath, sliced.report, sliced.estimate
+        self.viewport.set_toolpath(toolpath, self._color_mode)
         self.viewport.set_estimate(estimate_lines(estimate) if estimate is not None else None)
         # Red marks where the toolpath is unsafe (export refuses it, S10).
         bad = [v.position for v in report.violations] if report is not None else []
@@ -2320,8 +2605,26 @@ class MainWindow(QtWidgets.QMainWindow):
         self.preview_slider.setRange(0, count)
         self.preview_slider.setValue(count)
         self.preview_slider.blockSignals(False)
-        self.preview_slider.set_stops(layer_stops(result.toolpath))
-        self.show_workspace("Preview")
+        self.preview_slider.set_stops(layer_stops(toolpath))
+
+    def _show_left_out(self) -> None:
+        """Say in the notice strip which parts the slices leave out, on every plate.
+
+        Not a popup (owner, 2026-12-28). It stays until those slices are gone or the
+        user closes it, and comes back only if there is something new to say.
+        """
+        project = self.project
+        lines = []
+        for i, plate in enumerate(project.plates):
+            sliced = self._slice_of(plate)
+            text = skipped_parts_message(sliced.result.skipped_parts) if sliced is not None else ""
+            if text:
+                where = f"{project.plate_label(i)}: " if len(project.plates) > 1 else ""
+                lines.append(clean_text(where + text, 500))
+        message = "\n".join(lines)
+        if message != self._left_out:
+            self._left_out = message
+            self.notice.show_text(message)
 
     def export_air_print(self) -> None:
         """Save the S11 air-print test of the current slice (Export air-print test).
@@ -2334,11 +2637,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.export_gcode(air=True)
 
     def export_gcode(self, air: bool = False) -> None:
-        """Save the current slice as plain ``.gcode`` (Export, Ctrl+E).
+        """Save the active plate's slice as plain ``.gcode`` (Export, Ctrl+E).
 
         Context:
             S9 (fast path, owner 2026-12-05). Needs an up-to-date slice: editing
-            the plate or the settings drops it (``_drop_slice``), so the file always
+            the plate or the settings drops it, so the file always
             matches what Preview shows. The G-code writer runs the safety gate
             first and refuses unsafe toolpaths (S10-lite). Generation and writing
             run in the background; the file name is asked for first.
@@ -2354,11 +2657,16 @@ class MainWindow(QtWidgets.QMainWindow):
         except TypeError as exc:
             warn(self, "Export G-code", f"The settings can't be used: {exc}")
             return
-        stem = self._project_path.stem if self._project_path is not None else "plate"
+        project = self.project
+        proposed = plate_gcode_path(
+            Path(self._export_stem() + ("-air-test.gcode" if air else ".gcode")),
+            project.active,
+            len(project.plates),
+        )
         name, _filter = QtWidgets.QFileDialog.getSaveFileName(
             self,
             "Export air-print test" if air else "Export G-code",
-            stem + ("-air-test.gcode" if air else ".gcode"),
+            proposed.name,
             "G-code (*.gcode)",
         )
         if not name:
@@ -2367,8 +2675,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if path.suffix.lower() != ".gcode":
             path = path.with_name(path.name + ".gcode")
         machine = self._current_machine()
-        plate_type = self.plate_combo.currentData()
-        plate = plate_type if isinstance(plate_type, str) else machine.plates[0].name
+        plate = offered_plate_type(machine, project.plate.plate_type)
         toolpath = result.toolpath
         self._start_job(
             lambda: _export_safely(
@@ -2377,6 +2684,88 @@ class MainWindow(QtWidgets.QMainWindow):
             lambda outcome: self._exported(path, outcome, air, result.skipped_parts),
             f"Writing {clean_text(path.name, 80)}…",
         )
+
+    def _export_stem(self) -> str:
+        """The proposed name of exported files, without a suffix."""
+        return self._project_path.stem if self._project_path is not None else "plate"
+
+    def export_all_plates(self) -> None:
+        """Save every sliced plate as its own ``.gcode`` file in one folder (ADR-0027).
+
+        Context:
+            One file per plate (owner, 2026-12-28), named after the project and the
+            plate's number. Every plate with parts on it has to be sliced first, so that
+            none is missing without notice.
+        """
+        if self._job is not None:
+            return
+        title = "Export all plates"
+        project, machine = self.project, self._current_machine()
+        filled = [(i, p, self._slice_of(p)) for i, p in enumerate(project.plates) if p.bodies]
+        if not filled:
+            warn(self, title, "There is nothing on the plates.")
+            return
+        unsliced = [project.plate_label(i) for i, _plate, sliced in filled if sliced is None]
+        if unsliced:
+            names = clean_text(", ".join(unsliced), 300)
+            hint = "Use Slice all first (the arrow next to Slice plate)."
+            warn(self, title, f"Not sliced yet: {names}.\n{hint}")
+            return
+        try:
+            settings = PostSettings.from_values(self.session.resolved().values)
+        except TypeError as exc:
+            warn(self, title, f"The settings can't be used: {exc}")
+            return
+        folder = QtWidgets.QFileDialog.getExistingDirectory(self, "Folder for the G-code files")
+        if not folder:
+            return
+        whole = Path(folder) / f"{self._export_stem()}.gcode"
+        work = [
+            (
+                project.plate_label(i),
+                plate_gcode_path(whole, i, len(project.plates)),
+                offered_plate_type(machine, plate.plate_type),
+                sliced.result,
+            )
+            for i, plate, sliced in filled
+            if sliced is not None
+        ]
+        existing = "\n".join(path.name for _label, path, _type, _r in work if path.exists())
+        if existing and not confirm(
+            self, title, f"These files are already in that folder:\n{existing}\n\nReplace them?"
+        ):
+            return
+        self._start_job(
+            lambda: [
+                (label, path, _export_safely(r.toolpath, machine, settings, kind, path), r)
+                for label, path, kind, r in work
+            ],
+            self._all_exported,
+            f"Writing {len(work)} G-code file(s)…",
+        )
+
+    def _all_exported(
+        self, outcomes: list[tuple[str, Path, GcodeResult | str, SliceResult]]
+    ) -> None:
+        """Report which files were written, what each needs, and what went wrong."""
+        self.refresh_project()
+        lines: list[str] = []
+        failed = False
+        for plate_name, path, outcome, result in outcomes:
+            name = clean_text(plate_name, MAX_PLATE_NAME_CHARS)
+            if isinstance(outcome, str):
+                failed = True
+                lines.append(f"{name}: not saved. {outcome}")
+                continue
+            minutes = math.ceil(outcome.estimated_time_s / 60.0)
+            lines.append(
+                f"{name}: saved {path.name}, {outcome.layer_count} layers, "
+                f"{outcome.filament_g:.1f} g of filament, about {minutes} min"
+            )
+            if result.skipped_parts:
+                lines.append(clean_text(skipped_parts_message(result.skipped_parts), 500))
+        # Plain text: file and plate names are shown as typed (SEC-011).
+        (warn if failed else inform)(self, "Export all plates", "\n\n".join(lines))
 
     def _exported(
         self,
@@ -2411,25 +2800,17 @@ class MainWindow(QtWidgets.QMainWindow):
         )
 
     def _drop_slice(self) -> None:
-        """Forget the toolpath: the plate, a setting or the printer changed since slicing.
+        """Forget every plate's toolpath: a setting or the printer changed since slicing.
 
         A slice that is still running is stopped too, because its result would no longer
-        match what is on screen.
+        match what is on screen. An edit only drops the slice of the plate it changed
+        (``refresh_project``).
         """
         if self._let_go_of_slice():
-            log.info("slicing stopped: the plate, a setting or the printer changed")
+            log.info("slicing stopped: a setting or the printer changed")
             self.viewport.set_info([f"{SLICE_STOPPED} The settings changed."])
-        if self._slice is None:
-            return
-        self._slice, self._sliced_project = None, None
-        self._safety = None
-        self.notice.clear()
-        self.top_bar.output_button.setEnabled(False)
-        self.viewport.set_toolpath(None)
-        self.viewport.set_estimate(None)
-        self.viewport.set_violations(np.zeros((0, 3)))
-        self.preview_slider.setRange(0, 0)
-        self.preview_slider.set_stops(np.zeros(0, dtype=np.int64))
+        self._slices.clear()
+        self._show_slice()
 
     def _preview_card(self) -> list[str]:
         """The info card in Preview: what the slice contains.
@@ -2438,12 +2819,14 @@ class MainWindow(QtWidgets.QMainWindow):
         uses the G-code writer's numbers (owner, 2026-12-07: no second, slightly
         different filament figure here).
         """
-        result = self._slice
-        if result is None:
-            return ["No toolpath yet", "Press Slice plate (Ctrl+R)"]
+        busy = [self._progress] if self._slicing is not None else []
+        if self._shown is None:
+            return busy or ["No toolpath yet", "Press Slice plate (Ctrl+R)"]
+        result, seconds = self._shown.result, self._shown.seconds
         deposited = result.toolpath.deposited_volume()
-        took = [] if self._slice_seconds is None else [f"Sliced in {self._slice_seconds:.1f} s"]
+        took = [] if seconds is None else [f"Sliced in {seconds:.1f} s"]
         return [
+            *busy,
             *took,
             f"{result.layer_count} layers \u00b7 {len(result.toolpath):,} moves",
             f"Material {deposited:,.0f} mm\u00b3 (parts {result.part_volume_mm3:,.0f} mm\u00b3)",
@@ -2475,7 +2858,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _safety_lines(self) -> list[str]:
         """The card's safety line(s): collisions and slopes found after slicing (S10)."""
-        report = self._safety
+        report = self._shown.report if self._shown is not None else None
         if report is None:
             return []
         if report.ok:

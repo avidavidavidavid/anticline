@@ -5,12 +5,13 @@ Context:
       Each is icon-only at rest and slides its name open on hover or keyboard focus.
     - Centre: Prepare | Preview | Printers, fixed at the bar's horizontal centre so
       expanding labels never move them (owner feedback).
-    - Right: Slice, and an output split button whose menu picks the destination.
+    - Right: Slice, whose menu also slices all plates (ADR-0027), and an output split
+      button whose menu picks the destination.
 
     Narrow windows (owner feedback, 2026-12-05, e.g. a half-screen snap): the bar
     degrades in steps until nothing overlaps: the tabs collapse into one "Prepare ▾"
-    menu, then the app name hides, then the output button shortens its text. Hover
-    labels only open when the opened label would not reach the tabs.
+    menu, then the app name hides, then the Slice and output buttons shorten their
+    texts. Hover labels only open when the opened label would not reach the tabs.
 
     Actions whose features don't exist yet stay enabled (so hover labels work); a click
     shows a tooltip naming the stage that brings them.
@@ -86,6 +87,13 @@ OUTPUTS: Final = (
         True,
     ),
     (
+        "Export all plates",
+        "Export all",
+        "Write one plain .gcode file per plate into a folder of your choice. Slice all of "
+        "them first (the arrow on Slice plate).",
+        True,
+    ),
+    (
         "Export air-print test G-code",
         "Air test",
         "Write the S11 air-print test: the print raised 10 mm with no extrusion and the bed "
@@ -93,6 +101,12 @@ OUTPUTS: Final = (
         True,
     ),
     ("Send to printer", "Send", "Upload to a printer in your system config (phase 5).", False),
+)
+
+
+SLICE_ALL_TOOLTIP: Final = (
+    "Slice every plate that has parts on it, one after the other. Plates that are already "
+    "sliced are skipped."
 )
 
 
@@ -351,11 +365,21 @@ class TopBar(QtWidgets.QWidget):
             row.addWidget(button)
         row.addStretch(1)
 
-        self.slice_button = QtWidgets.QPushButton("Slice plate", self)
-        self.slice_button.setObjectName("PrimaryButton")
+        # Like Orca's (owner, 2026-12-28): the button slices the plate you're on, its
+        # menu can slice them all.
+        self.slice_button = QtWidgets.QToolButton(self)
+        self.slice_button.setObjectName("SliceButton")
+        self.slice_button.setText("Slice plate")
+        self.slice_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.MenuButtonPopup)
         self.slice_button.setToolTip(
             "Slice the plate into toolpaths and show them in Preview (Ctrl+R)"
         )
+        slice_menu = QtWidgets.QMenu(self.slice_button)
+        self.slice_plate_action = slice_menu.addAction("Slice plate")
+        self.slice_all_action = slice_menu.addAction("Slice all")
+        self.slice_all_action.setToolTip(SLICE_ALL_TOOLTIP)
+        slice_menu.setToolTipsVisible(True)
+        self.slice_button.setMenu(slice_menu)
         row.addWidget(self.slice_button)
         row.addSpacing(8)
         self.output_button = QtWidgets.QToolButton(self)
@@ -409,7 +433,7 @@ class TopBar(QtWidgets.QWidget):
         self.compact_tabs.hide()
         self.level = 0
         """Current narrow-window step: 0 full tabs, 1 compact tabs, 2 + no app name,
-        3 + short output text."""
+        3 + short Slice and output texts."""
         self._apply_level(0)
 
     # ---------------------------------------------------------------- workspaces
@@ -441,6 +465,7 @@ class TopBar(QtWidgets.QWidget):
         self._name_gap.changeSize(18 if level < 2 else 6, 1)
         full, short, _tip, _ready = OUTPUTS[self._output_index]
         self.output_button.setText(short if level >= 3 else full)
+        self.slice_button.setText("Slice" if level >= 3 else "Slice plate")
         layout = self.layout()
         if layout is not None:
             layout.invalidate()
