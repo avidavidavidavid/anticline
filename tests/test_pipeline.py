@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import dataclasses
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import msgspec
 import numpy as np
 import pytest
 import trimesh
+from hypothesis import given
+from hypothesis import strategies as st
 
 from anticline.io.step_mesh import TriMesh
 from anticline.machine.configfile import builtin_machine_configs
@@ -21,6 +23,7 @@ from anticline.pipeline import (
     build_gcode,
     export_gcode_file,
     machine_limits,
+    plate_gcode_path,
     skipped_parts_message,
     slice_and_check,
 )
@@ -276,3 +279,37 @@ def test_slice_and_check_reports_the_skipped_part() -> None:
     far = dataclasses.replace(_cube(x=400.0), id="far", name="far cube")
     result, _report = slice_and_check(Plate(bodies=(_cube(), far)), SliceSettings(), A1)
     assert result.skipped_parts == ("far cube",)
+
+
+# ----------------------------------------------------------- plate_gcode_path (ADR-0027)
+def test_plate_gcode_path_is_unchanged_for_one_plate() -> None:
+    path = Path("out") / "part.gcode"
+    assert plate_gcode_path(path, 0, 1) == path
+
+
+def test_plate_gcode_path_numbers_plates_from_1() -> None:
+    path = Path("out") / "part.gcode"
+    assert plate_gcode_path(path, 0, 3) == Path("out") / "part-plate-1.gcode"
+    assert plate_gcode_path(path, 1, 3) == Path("out") / "part-plate-2.gcode"
+    assert plate_gcode_path(path, 2, 3) == Path("out") / "part-plate-3.gcode"
+
+
+def test_plate_gcode_path_only_changes_the_last_suffix() -> None:
+    assert plate_gcode_path(Path("a.b.gcode"), 1, 2) == Path("a.b-plate-2.gcode")
+    assert plate_gcode_path(Path("job"), 1, 2) == Path("job-plate-2")
+    assert plate_gcode_path(Path("x.3mf"), 0, 2) == Path("x-plate-1.3mf")
+
+
+def test_plate_gcode_path_keeps_the_folder() -> None:
+    path = Path("some") / "deep folder" / "p.gcode"
+    assert plate_gcode_path(path, 1, 2).parent == path.parent
+
+
+@given(count=st.integers(2, 36), name=st.from_regex(r"[A-Za-z0-9_]{1,12}", fullmatch=True))
+def test_plate_gcode_path_never_gives_two_plates_the_same_file(count: int, name: str) -> None:
+    """Numbered names are all different, and none is the unnumbered name."""
+    path = Path("d") / f"{name}.gcode"
+    names = [plate_gcode_path(path, i, count) for i in range(count)]
+    assert len(set(names)) == count
+    assert path not in names
+    assert all(PurePosixPath(n.name).suffix == ".gcode" for n in names)

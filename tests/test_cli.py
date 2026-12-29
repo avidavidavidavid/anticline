@@ -50,7 +50,7 @@ from anticline.post.bambu import GcodeResult, PostError, PostSettings, format_du
 from anticline.settings.catalog import BUILTIN_CATALOG
 from anticline.settings.library import load_preset_library
 from anticline.settings.session import SettingsSession
-from anticline.slicing.planner import SliceSettings
+from anticline.slicing.planner import SliceError, SliceSettings
 
 ESC = "\x1b[31m"
 BIDI = "‮"
@@ -65,14 +65,14 @@ def _private_user_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
 # ------------------------------------------------------------------ builders
 
 
-def _cube(name: str = "cube", source: str = "cube.stl") -> Body:
+def _cube(name: str = "cube", source: str = "cube.stl", body_id: str = "body-1") -> Body:
     """A 10 mm cube standing on the bed at (90, 90)."""
     box = trimesh.creation.box(extents=(10.0, 10.0, 10.0))
     mesh = TriMesh(
         vertices=np.asarray(box.vertices, dtype=np.float64),
         faces=np.asarray(box.faces, dtype=np.int32),
     )
-    body = body_from_mesh("body-1", name, mesh, source=SourceRef(source, 0))
+    body = body_from_mesh(body_id, name, mesh, source=SourceRef(source, 0))
     return set_position(body, 90.0, 90.0, 0.0)
 
 
@@ -108,6 +108,8 @@ class Recorder:
         self.plate_types: list[str] = []
         self.machines: list[str] = []
         self.outputs: list[Path] = []
+        self.sliced_plates: list[int] = []
+        """Index of each plate the fake slicer got, in order (found by identity)."""
 
 
 Fakes = Callable[..., Recorder]
@@ -121,10 +123,13 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> Fakes:
         project: Project | None = None,
         settings: SettingsDoc | None = None,
         skipped: tuple[str, ...] = (),
+        skipped_by_plate: dict[int, tuple[str, ...]] | None = None,
+        fail_plate: int | None = None,
     ) -> Recorder:
         rec = Recorder()
+        shown = project if project is not None else _project()
         opened = OpenedProject(
-            project=project if project is not None else _project(),
+            project=shown,
             sources={},
             settings=settings or SettingsDoc(),
             warnings=(),
@@ -134,8 +139,15 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> Fakes:
         def fake_slice(plate: Plate, settings: SliceSettings, machine: Any) -> tuple[Any, Any]:
             rec.slice_settings.append(settings)
             rec.machines.append(machine.id)
+            # A test that swaps in its own opener passes plates this project doesn't have.
+            index = next((i for i, p in enumerate(shown.plates) if p is plate), 0)
+            rec.sliced_plates.append(index)
+            if index == fail_plate:
+                raise SliceError("the layer field failed")
             return (
-                SimpleNamespace(toolpath=[0, 1, 2], skipped_parts=skipped),
+                SimpleNamespace(
+                    toolpath=[0, 1, 2], skipped_parts=(skipped_by_plate or {}).get(index, skipped)
+                ),
                 SimpleNamespace(total=0),
             )
 
@@ -807,6 +819,7 @@ def test_json_output_is_one_object_with_the_documented_keys(
     summary = json.loads(out)
     assert set(summary) == {
         "project",
+        "plate",
         "output",
         "printer",
         "plate_type",
@@ -823,6 +836,7 @@ def test_json_output_is_one_object_with_the_documented_keys(
         "total_s",
         "warnings",
     }
+    assert summary["plate"] == 1
     assert summary["layers"] == 5
     assert summary["moves"] == 3
     assert summary["printer"] == "bambu_a1_mini"
@@ -899,6 +913,469 @@ def test_error_messages_about_file_content_are_terminal_safe(
         assert "\x1b" not in stream
         assert BIDI not in stream
     assert "ghost" in err
+
+
+# ------------------------------------------------------------------ several plates (ADR-0027)
+
+
+def _plates(
+    *types: str, empty: tuple[int, ...] = (), active: int = 0, names: dict[int, str] | None = None
+) -> Project:
+    """A project with one plate per plate type; plates in ``empty`` have no parts."""
+    plates = tuple(
+        Plate(
+            bodies=()
+            if i in empty
+            else (_cube((names or {}).get(i, f"part{i + 1}"), "cube.stl", f"body-{i + 1}"),),
+            plate_type=plate_type,
+        )
+        for i, plate_type in enumerate(types)
+    )
+    return Project(plates=plates, active=active)
+
+
+def _three(**kw: Any) -> Project:
+    return _plates("textured_pei", "textured_pei", "textured_pei", **kw)
+
+
+def _names(rec: Recorder) -> list[str]:
+    return [p.name for p in rec.outputs]
+
+
+def test_parser_reads_plate_and_all_plates() -> None:
+    parser = build_parser()
+    assert parser.parse_args(["p.anticline"]).plate is None
+    assert not parser.parse_args(["p.anticline"]).all_plates
+    assert parser.parse_args(["p.anticline", "--plate", "2"]).plate == 2
+    assert parser.parse_args(["p.anticline", "--all-plates"]).all_plates
+
+
+def test_plate_and_all_plates_together_are_refused_by_argparse(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as info:
+        cli.main(["p.anticline", "--plate", "1", "--all-plates"], out=io.StringIO())
+    assert info.value.code == 2
+    assert "not allowed with" in capsys.readouterr().err
+
+
+def test_plate_option_slices_that_plate_counted_from_1(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = _three(active=0)
+    rec = fakes(project)
+    code, _out, err = _run([str(_placeholder(tmp_path)), "--builtin-only", "--plate", "2"], capsys)
+    assert code == EXIT_OK
+    assert rec.sliced_plates == [1]
+    assert _names(rec) == ["plate-plate-2.gcode"]
+    assert "plates; slicing" not in err  # the user chose, so there is nothing to point out
+
+
+@pytest.mark.parametrize("number", ["0", "4", "-1", "99"])
+def test_no_such_plate_is_a_usage_error(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str], number: str
+) -> None:
+    rec = fakes(_three())
+    argv = [str(_placeholder(tmp_path)), "--builtin-only", f"--plate={number}"]
+    code, out, err = _run(argv, capsys)
+    assert code == EXIT_USAGE
+    assert out == ""
+    assert number.lstrip("-") in err
+    assert "3 plates" in err
+    assert rec.outputs == []
+    assert rec.sliced_plates == []
+
+
+def test_no_such_plate_in_a_one_plate_project(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rec = fakes()
+    code, _out, err = _run([str(_placeholder(tmp_path)), "--builtin-only", "--plate", "2"], capsys)
+    assert code == EXIT_USAGE
+    assert "1 plate" in err
+    assert rec.outputs == []
+
+
+def test_plate_1_of_a_one_plate_project_is_fine(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rec = fakes()
+    code, _out, _err = _run([str(_placeholder(tmp_path)), "--builtin-only", "--plate", "1"], capsys)
+    assert code == EXIT_OK
+    assert _names(rec) == ["plate.gcode"]
+
+
+def test_an_empty_plate_is_exit_1_and_names_the_plate(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rec = fakes(_three(empty=(1,)))
+    code, _out, err = _run([str(_placeholder(tmp_path)), "--builtin-only", "--plate", "2"], capsys)
+    assert code == EXIT_FAILED
+    assert "plate 2" in err
+    assert "nothing" in err
+    assert rec.outputs == []
+
+
+def test_an_empty_active_plate_is_exit_1_and_names_the_plate(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rec = fakes(_three(empty=(2,), active=2))
+    code, _out, err = _run([str(_placeholder(tmp_path)), "--builtin-only"], capsys)
+    assert code == EXIT_FAILED
+    assert "plate 3" in err
+    assert rec.outputs == []
+
+
+def test_all_plates_empty_is_exit_1(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rec = fakes(_three(empty=(0, 1, 2)))
+    code, _out, err = _run([str(_placeholder(tmp_path)), "--builtin-only", "--all-plates"], capsys)
+    assert code == EXIT_FAILED
+    assert "nothing" in err
+    assert rec.outputs == []
+    assert list(tmp_path.glob("*.gcode")) == []
+
+
+def test_all_plates_with_stdout_is_a_usage_error(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rec = fakes(_three())
+    argv = [str(_placeholder(tmp_path)), "--builtin-only", "--all-plates", "-o", "-"]
+    code, out, err = _run(argv, capsys)
+    assert code == EXIT_USAGE
+    assert out == ""
+    assert "--all-plates" in err
+    assert rec.sliced_plates == []
+
+
+def test_without_options_the_active_plate_is_sliced_with_a_warning(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rec = fakes(_three(active=1))
+    code, _out, err = _run([str(_placeholder(tmp_path)), "--builtin-only"], capsys)
+    assert code == EXIT_OK
+    assert rec.sliced_plates == [1]
+    assert "warning:" in err
+    assert "3 plates" in err
+    assert "plate 2" in err
+    assert "--all-plates" in err
+
+
+def test_the_several_plates_warning_is_in_json_and_hidden_by_quiet(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes(_three(active=1))
+    code, out, err = _run([str(_placeholder(tmp_path)), "--builtin-only", "--json", "-q"], capsys)
+    assert code == EXIT_OK
+    assert err == ""
+    summary = json.loads(out)
+    assert summary["plate"] == 2
+    assert any("3 plates" in w for w in summary["warnings"])
+
+
+def test_one_plate_gives_no_plates_warning(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes()
+    code, _out, err = _run([str(_placeholder(tmp_path)), "--builtin-only"], capsys)
+    assert code == EXIT_OK
+    assert "plates" not in err
+    assert "warning" not in err
+
+
+def test_all_plates_slices_every_filled_plate_in_order(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rec = fakes(_three(empty=(1,)))
+    code, out, err = _run([str(_placeholder(tmp_path)), "--builtin-only", "--all-plates"], capsys)
+    assert code == EXIT_OK
+    assert rec.sliced_plates == [0, 2]
+    assert "plates; slicing" not in err
+    assert "plate-plate-1.gcode" in out
+    assert "plate-plate-3.gcode" in out
+
+
+def test_one_plate_project_writes_the_plain_name(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rec = fakes()
+    _run([str(_placeholder(tmp_path)), "--builtin-only"], capsys)
+    assert rec.outputs == [tmp_path / "plate.gcode"]
+
+
+def test_several_plates_default_to_numbered_names_next_to_the_project(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rec = fakes(_three(active=1))
+    _run([str(_placeholder(tmp_path)), "--builtin-only"], capsys)
+    assert rec.outputs == [tmp_path / "plate-plate-2.gcode"]
+
+
+def test_an_explicit_output_with_one_chosen_plate_is_used_as_it_is(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rec = fakes(_three())
+    target = tmp_path / "mine.gcode"
+    for extra in (["--plate", "3"], []):
+        _run([str(_placeholder(tmp_path)), "--builtin-only", "-o", str(target), *extra], capsys)
+    assert rec.outputs == [target, target]
+
+
+def test_all_plates_with_output_numbers_the_files_and_keeps_numbers_of_empty_ones(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rec = fakes(_three(empty=(1,)))
+    target = tmp_path / "x.gcode"
+    code, _out, _err = _run(
+        [str(_placeholder(tmp_path)), "--builtin-only", "--all-plates", "-o", str(target)], capsys
+    )
+    assert code == EXIT_OK
+    assert rec.outputs == [tmp_path / "x-plate-1.gcode", tmp_path / "x-plate-3.gcode"]
+    assert not (tmp_path / "x-plate-2.gcode").exists()
+    assert not target.exists()
+
+
+def test_all_plates_of_a_one_plate_project_writes_a_file_without_a_number(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Spec ambiguity: ``plate_gcode_path`` keeps the plain name for one plate."""
+    rec = fakes()
+    code, _out, _err = _run([str(_placeholder(tmp_path)), "--builtin-only", "--all-plates"], capsys)
+    assert code == EXIT_OK
+    assert rec.outputs == [tmp_path / "plate.gcode"]
+
+
+def test_the_project_is_not_overwritten_by_a_numbered_name(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rec = fakes(_three())
+    project = tmp_path / "job-plate-2.anticline"
+    project.write_bytes(b"precious bytes")
+    code, _out, err = _run(
+        [str(project), "--builtin-only", "--all-plates", "-o", str(tmp_path / "job.anticline")],
+        capsys,
+    )
+    assert code == EXIT_USAGE
+    assert "overwrite" in err
+    assert project.read_bytes() == b"precious bytes"
+    assert project not in rec.outputs
+
+
+def test_the_project_is_not_overwritten_by_a_chosen_plate_name(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rec = fakes(_three())
+    project = tmp_path / "job-plate-2.anticline"
+    project.write_bytes(b"precious bytes")
+    code, _out, _err = _run(
+        [str(project), "--builtin-only", "--plate", "2", "-o", str(project)], capsys
+    )
+    assert code == EXIT_USAGE
+    assert project.read_bytes() == b"precious bytes"
+    assert rec.outputs == []
+
+
+def test_each_plate_is_exported_with_its_own_plate_type(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rec = fakes(_plates("textured_pei", "smooth_pei", "textured_pei"))
+    _run([str(_placeholder(tmp_path)), "--builtin-only", "--all-plates"], capsys)
+    assert rec.plate_types == ["textured_pei", "smooth_pei", "textured_pei"]
+
+
+def test_the_plate_type_option_applies_to_every_plate(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rec = fakes(_plates("textured_pei", "smooth_pei"))
+    argv = [str(_placeholder(tmp_path)), "--builtin-only", "--all-plates", "--plate-type"]
+    _run([*argv, "smooth_pei"], capsys)
+    assert rec.plate_types == ["smooth_pei", "smooth_pei"]
+
+
+def test_a_fallback_plate_type_warns_once_for_all_plates_with_it(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rec = fakes(_plates("gold_sheet", "gold_sheet", "textured_pei"))
+    code, out, err = _run(
+        [str(_placeholder(tmp_path)), "--builtin-only", "--all-plates", "--json"], capsys
+    )
+    assert code == EXIT_OK
+    assert rec.plate_types == ["textured_pei"] * 3
+    assert err.count("gold_sheet") == 1
+    assert sum("gold_sheet" in w for w in json.loads(out)["warnings"]) == 1
+
+
+def test_each_distinct_fallback_plate_type_gets_its_own_warning(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes(_plates("gold_sheet", "silver_sheet"))
+    code, _out, err = _run([str(_placeholder(tmp_path)), "--builtin-only", "--all-plates"], capsys)
+    assert code == EXIT_OK
+    assert err.count("gold_sheet") == 1
+    assert err.count("silver_sheet") == 1
+
+
+def test_a_plate_that_is_not_sliced_gives_no_fallback_warning(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes(_plates("textured_pei", "gold_sheet"), skipped=())
+    code, _out, err = _run([str(_placeholder(tmp_path)), "--builtin-only", "--plate", "1"], capsys)
+    assert code == EXIT_OK
+    assert "gold_sheet" not in err
+
+
+def test_json_for_all_plates_is_one_line_with_a_plates_list(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes(_three(empty=(1,)))
+    code, out, err = _run(
+        [str(_placeholder(tmp_path)), "--builtin-only", "--all-plates", "--json"], capsys
+    )
+    assert code == EXIT_OK
+    assert out.count("\n") == 1
+    summary = json.loads(out)
+    assert summary["project"] == "plate.anticline"
+    assert summary["printer"] == "bambu_a1_mini"
+    assert [p["plate"] for p in summary["plates"]] == [1, 3]
+    assert [Path(p["output"]).name for p in summary["plates"]] == [
+        "plate-plate-1.gcode",
+        "plate-plate-3.gcode",
+    ]
+    for plate_entry in summary["plates"]:
+        assert plate_entry["layers"] == 5
+        assert plate_entry["moves"] == 3
+        assert plate_entry["plate_type"] == "textured_pei"
+        assert plate_entry["skipped_parts"] == []
+    assert "total_s" in summary
+    assert summary["warnings"] == []
+    assert err == ""
+
+
+def test_json_all_plates_lists_skipped_parts_per_plate_and_names_the_plate(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes(_three(), skipped_by_plate={0: ("Lid",), 2: ("Base", "Rim")})
+    code, out, err = _run(
+        [str(_placeholder(tmp_path)), "--builtin-only", "--all-plates", "--json"], capsys
+    )
+    assert code == EXIT_OK
+    summary = json.loads(out)
+    assert [p["skipped_parts"] for p in summary["plates"]] == [["Lid"], [], ["Base", "Rim"]]
+    warnings = summary["warnings"]
+    assert len(warnings) == 2
+    assert "plate 1" in warnings[0]
+    assert "Lid" in warnings[0]
+    assert "plate 3" in warnings[1]
+    assert "Base" in warnings[1]
+    assert "plate 1" in err
+    assert "plate 3" in err
+
+
+def test_json_for_one_plate_has_the_plate_number(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes(_three())
+    _code, out, _err = _run(
+        [str(_placeholder(tmp_path)), "--builtin-only", "--plate", "3", "--json"], capsys
+    )
+    summary = json.loads(out)
+    assert summary["plate"] == 3
+    assert "plates" not in summary
+    assert Path(summary["output"]).name == "plate-plate-3.gcode"
+
+
+def test_skipped_parts_of_a_one_plate_project_are_not_prefixed_with_a_plate(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes(skipped=("Lid",))
+    _code, _out, err = _run([str(_placeholder(tmp_path)), "--builtin-only"], capsys)
+    assert "plate 1" not in err
+
+
+def test_a_slicing_error_on_plate_2_names_it_and_keeps_the_file_of_plate_1(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rec = fakes(_three(), fail_plate=1)
+    code, _out, err = _run([str(_placeholder(tmp_path)), "--builtin-only", "--all-plates"], capsys)
+    assert code == EXIT_FAILED
+    assert "plate 2" in err
+    assert "slicing failed" in err
+    assert rec.sliced_plates == [0, 1]
+    assert (tmp_path / "plate-plate-1.gcode").is_file()
+    assert not (tmp_path / "plate-plate-2.gcode").exists()
+    assert not (tmp_path / "plate-plate-3.gcode").exists()
+
+
+def test_a_slicing_error_in_a_one_plate_project_names_no_plate(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes(fail_plate=0)
+    code, _out, err = _run([str(_placeholder(tmp_path)), "--builtin-only"], capsys)
+    assert code == EXIT_FAILED
+    assert "slicing failed" in err
+    assert "plate 1" not in err
+
+
+def test_an_export_refusal_on_plate_2_names_it(
+    tmp_path: Path,
+    fakes: Fakes,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    rec = fakes(_three())
+    real = vars(cli)["export_gcode_file"]
+
+    def refuse_second(*args: Any) -> GcodeResult:
+        if len(rec.outputs) == 1:
+            raise PostError("toolpath leaves the bed")
+        result: GcodeResult = real(*args)
+        return result
+
+    monkeypatch.setattr(cli, "export_gcode_file", refuse_second)
+    code, _out, err = _run([str(_placeholder(tmp_path)), "--builtin-only", "--all-plates"], capsys)
+    assert code == EXIT_FAILED
+    assert "plate 2" in err
+    assert "export refused" in err
+    assert (tmp_path / "plate-plate-1.gcode").is_file()
+
+
+def test_the_console_summary_names_each_plate_and_file(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes(_three())
+    code, out, _err = _run([str(_placeholder(tmp_path)), "--builtin-only", "--all-plates"], capsys)
+    assert code == EXIT_OK
+    for number in (1, 2, 3):
+        assert f"plate-plate-{number}.gcode" in out
+    assert out.count("Wrote ") == 3
+
+
+def test_stdout_output_with_a_chosen_plate_writes_the_gcode_to_stdout(
+    tmp_path: Path,
+    fakes: Fakes,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fakes(_three())
+    seen: list[str] = []
+
+    def fake_build(toolpath: Any, machine: Any, settings: Any, plate_type: str) -> GcodeResult:
+        seen.append(plate_type)
+        return GcodeResult("; gcode\n", 5, 1000.0, 2400.0, 3.0, 125.0, 10.0)
+
+    monkeypatch.setattr(cli, "build_gcode", fake_build)
+    sink = io.BytesIO()
+    out = io.StringIO()
+    code = cli.main(
+        [str(_placeholder(tmp_path)), "--builtin-only", "--plate", "2", "-o", "-"],
+        out=out,
+        gcode_out=sink,
+    )
+    assert code == EXIT_OK
+    assert sink.getvalue() == b"; gcode\n"
+    assert seen == ["textured_pei"]
+    capsys.readouterr()
 
 
 # ------------------------------------------------------------------ __main__ dispatch
@@ -1087,6 +1564,28 @@ def test_end_to_end_default_output_name(tmp_path: Path, capsys: pytest.CaptureFi
     assert code == EXIT_OK
     assert (tmp_path / "job" / "plate.gcode").is_file()
     assert "Wrote" in out
+
+
+@pytest.mark.slow
+def test_end_to_end_all_plates_writes_a_file_per_filled_plate(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Two plates sharing one embedded source; the empty one in between is skipped."""
+    second = Plate(
+        bodies=(_cube("second", "cube.stl", "body-2"),), plate_type="smooth_pei", name="Second"
+    )
+    project = Project(
+        plates=(_project().plates[0], Plate(), second), active=2, machine_id="a1_mini"
+    )
+    path = _write_real_project(tmp_path / "job", project)
+    code, out, err = _run([str(path), "--builtin-only", "--all-plates", "--json"], capsys)
+    assert code == EXIT_OK, err
+    summary = json.loads(out)
+    assert [p["plate"] for p in summary["plates"]] == [1, 3]
+    assert [p["plate_type"] for p in summary["plates"]] == ["textured_pei", "smooth_pei"]
+    assert (tmp_path / "job" / "plate-plate-1.gcode").is_file()
+    assert not (tmp_path / "job" / "plate-plate-2.gcode").exists()
+    assert (tmp_path / "job" / "plate-plate-3.gcode").is_file()
 
 
 @pytest.mark.slow

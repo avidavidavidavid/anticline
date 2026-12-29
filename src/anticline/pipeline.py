@@ -137,6 +137,25 @@ def skipped_parts_message(names: Sequence[str]) -> str:
     return f"{count} not fully on the bed and won't be printed: {named}"
 
 
+def plate_gcode_path(path: Path, index: int, count: int) -> Path:
+    """The G-code file for one plate of a project (ADR-0027).
+
+    Context:
+        The app and the command line write one file per plate, numbered so that a
+        plate's file never replaces another plate's.
+
+    Args:
+        path: The file for the whole job, e.g. ``out/part.gcode``.
+        index: The plate's index, from 0.
+        count: How many plates the project has.
+
+    Returns:
+        ``path`` itself for a project with one plate, else e.g.
+        ``out/part-plate-2.gcode`` for index 1.
+    """
+    return path if count == 1 else path.with_stem(f"{path.stem}-plate-{index + 1}")
+
+
 def export_gcode_file(
     toolpath: Toolpath,
     machine: MachineConfig,
