@@ -14,11 +14,10 @@
 # PyInstaller has no hook for it, so its plug-in is named here; the check below stops the
 # build if it is missing, or if a browser engine or another part of Addons came along.
 #
-# OpenSSL must be the one Python was built with (the update check needs it). Qt's OpenSSL
-# plug-in, which nothing here uses, asks for libcrypto-3-x64.dll and libssl-3-x64.dll, and
-# PyInstaller takes the first copy on the PATH. uv's Python has files with the same names,
-# so its app got Git's copies and didn't even start (2026-12-29). Python.org's builds, as
-# on GitHub's machines, call theirs libcrypto-3.dll. So the plug-in and its copies go.
+# Libraries are looked up on the PATH, so the build sees only Windows and Python there.
+# With the whole PATH, the first copy of a name wins, whoever it belongs to: an app built
+# on a PC with Git got Git's OpenSSL and didn't start, and GitHub's build machine put some
+# 50 files of a Java installation into the releases (2026-12-29).
 import os
 import sys
 
@@ -37,6 +36,12 @@ NOT_SHIPPED = (
     "swscale", "swresample",
 )
 
+windows = os.environ.get("SystemRoot", r"C:\Windows")
+python_dlls = os.path.join(sys.base_prefix, "DLLs")
+os.environ["PATH"] = os.pathsep.join(
+    [os.path.join(windows, "System32"), windows, sys.base_prefix, python_dlls]
+)
+
 a = Analysis(  # noqa: F821
     [os.path.join(src, "anticline", "__main__.py")],
     pathex=[src],
@@ -51,29 +56,20 @@ a = Analysis(  # noqa: F821
     excludes=["pytest", "hypothesis", "mypy", "ruff"],
     noarchive=False,
 )
-own_dlls = os.path.join(sys.base_prefix, "DLLs")
-binaries = []
-for name, source, kind in a.binaries:
-    file = os.path.basename(name)
-    if file.lower() == "qopensslbackend.dll":
-        continue
-    if file.lower().startswith(("libcrypto-", "libssl-")):
-        name, source = file, os.path.join(own_dlls, file)
-        if not os.path.isfile(source):
-            continue  # Python has no such file, so only the plug-in wanted it
-    binaries.append((name, source, kind))
-a.binaries = binaries
+# Qt's OpenSSL plug-in isn't used, and asks for files that not every Python has.
+a.binaries = [b for b in a.binaries if os.path.basename(b[0]).lower() != "qopensslbackend.dll"]
 for part in ("libcrypto-", "libssl-"):
     if not any(name.lower().startswith(part) for name, _source, _kind in a.binaries):
         raise SystemExit(f"Python's own {part}*.dll is missing: the app wouldn't start")
-# Nothing from other programs on the PATH, whatever its name.
+# Nothing from other programs, however it got here. Real paths: uv's Python has two names.
+def real(path):
+    return os.path.normcase(os.path.realpath(path))
+
+
 own_places = tuple(
-    os.path.normcase(os.path.abspath(place)) + os.sep
-    for place in (root, sys.prefix, sys.base_prefix, os.environ.get("SystemRoot", r"C:\Windows"))
+    real(place) + os.sep for place in (root, sys.prefix, sys.base_prefix, windows)
 )
-if strangers := sorted(
-    {src for _n, src, _k in a.binaries if not os.path.normcase(src).startswith(own_places)}
-):
+if strangers := sorted({b[1] for b in a.binaries if not real(b[1]).startswith(own_places)}):
     raise SystemExit(f"these come from other programs on this PC: {strangers}")
 names = {os.path.basename(entry[0]).lower() for entry in [*a.binaries, *a.datas]}
 if missing := WEB_FILES - names:
