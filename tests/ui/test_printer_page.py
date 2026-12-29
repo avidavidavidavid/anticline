@@ -49,9 +49,11 @@ class _FakeView(QtWidgets.QWidget):
         super().__init__(parent)
         self.url = url
         self.loads = 0
+        self.seen_at_load: list[bool] = []
 
     def load(self) -> None:
         self.loads += 1
+        self.seen_at_load.append(self.isVisible())
 
 
 class _Rig:
@@ -152,6 +154,29 @@ def test_the_card_stays_until_the_page_is_loaded_then_the_view_shows(rig: _Rig) 
     assert rig.page.stack.currentIndex() == 0
     rig.view.loaded.emit()
     assert rig.page.stack.currentWidget() is rig.view
+
+
+def test_the_view_is_on_show_while_it_loads(rig: _Rig) -> None:
+    """A page that starts hidden stays "hidden" for good, and Fluidd's camera stays off."""
+    rig.page.show()
+    rig.page.set_printer(_printer())
+    rig.page.open()
+    assert rig.view.seen_at_load == [True]
+    assert rig.view.width() == rig.view.height() == 1  # the card is what people see
+    assert rig.page.stack.currentIndex() == 0
+    rig.view.loaded.emit()
+    assert rig.view.isVisible()
+    assert rig.view.size() == rig.page.stack.size()
+
+
+def test_a_view_closed_while_it_loads_is_gone_at_once(rig: _Rig) -> None:
+    rig.page.show()
+    rig.page.set_printer(_printer())
+    rig.page.open()
+    view = rig.view
+    rig.page.ask_for_address()
+    assert not view.isVisible()
+    assert rig.page.stack.currentIndex() == 0
 
 
 def test_opening_the_tab_again_does_not_make_a_second_view(rig: _Rig) -> None:
