@@ -306,7 +306,7 @@ Each stage ends with its exit criteria met, docs updated, a review pass, and sma
   - **Configuration ([ADR-0008](adr/0008-configuration-schema.md), proposed):**
     - a system-level `anticline_config.json` listing every machine and its connection
     - one `machine_configs/<machine_id>.json` per machine, describing its real capabilities (axis extents, limit switches and I/O, typed toolheads, keep-outs)
-  - **Top bar:** Prepare | Preview | **Printers**. The Printers tab is a placeholder for now (send to printer and the printer's own web page, FEATURES).
+  - **Top bar:** Prepare | Preview | **Printers**. The Printers tab shows the printer's own web page ([ADR-0029](adr/0029-printer-page-in-the-app.md)); sending a print comes later.
   - **A persistent FPS / GPU overlay** in an unused corner of the viewport, drawn by pygfx (ADR-0003: no widgets over the canvas).
   - **Preset layering** for machines and for material/process types, stored as JSON with a schema version.
   - **Mock the UI in Claude Design first** (from Claude Code). Then carry its design tokens (colours, radii, spacing, type) into a Qt stylesheet.
@@ -918,6 +918,12 @@ Each stage ends with its exit criteria met, docs updated, a review pass, and sma
 - **Project file:** `schema_version` 3, written only for a project with several plates or a named one. Security review done.
 - **Not built:** arranging parts automatically, different settings or filaments per plate.
 
+**2026-12-29: the Printers tab shows the printer's own web page (owner: Fluidd in the tab, its address in the printer settings; [ADR-0029](adr/0029-printer-page-in-the-app.md)).**
+- **Klipper printers:** Fluidd or Mainsail inside the app, on Microsoft Edge WebView2. It adds three small files to the installer, no browser engine.
+- **Bambu Lab printers** have no web page; the tab says so. Status and camera over the local network would be our own page: open (FEATURES).
+- **Packaging fix:** PyInstaller picked up Git's OpenSSL instead of Python's, and the packaged app didn't start since the update check needs it. The build recipe now takes Python's own.
+- **To do after 2027-01-09:** the pinned `cadquery-ocp-novtk`, `-proxy` and `-stubs` 8.0.1.1.0 were withdrawn on PyPI ("license fixes in newer release"). They still install from the lock. 8.0.1.2.0 came out on 2026-12-26 and is in quarantine until then; vet it and move the pins.
+
 ### Phase 3+ (post-MVP roadmap, so the reach goals have a home)
 
 The full feature list, with the stage each feature lands in, is in [FEATURES.md](FEATURES.md).
@@ -976,7 +982,7 @@ The full feature list, with the stage each feature lands in, is in [FEATURES.md]
 - Hash-pinned `uv.lock`; `pip-audit` in pre-commit and before every release.
 - **14-day quarantine:** no package release younger than 14 days, and no pre-releases (`[tool.uv] exclude-newer`). The reusable vetting checklist is §3 of [research/dependency-survey.md](research/dependency-survey.md).
 - **Treat all imported files as untrusted.** CAD parsing runs in a worker process with a timeout; mesh sizes are bounded; the template engine has no `eval`.
-- No network calls without an explicit user action (relevant later for printer upload). The only exception is the update check at startup ([ADR-0028](adr/0028-check-for-updates.md)).
+- No network calls without an explicit user action (relevant later for printer upload). The only exception is the update check at startup ([ADR-0028](adr/0028-check-for-updates.md)). A printer's web page loads when the user opens the Printers tab ([ADR-0029](adr/0029-printer-page-in-the-app.md)).
 - Rules for files and services:
   - **Project and preset files are data.** They can never trigger command execution. Post-processing scripts are never restored from a project file and need explicit user confirmation.
   - **Any local or network API requires authentication plus Origin/Host checks**, and nothing listens by default.

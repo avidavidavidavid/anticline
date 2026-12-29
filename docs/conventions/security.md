@@ -18,6 +18,7 @@ The policy lives in [PLAN §6.4](../PLAN.md). This page is the working checklist
 
 ## Network and secrets
 - No network access without an explicit user action. **One exception:** the update check at startup (`anticline.updates`, [ADR-0028](../adr/0028-check-for-updates.md)): one request a day to `api.github.com` (again at the next start if GitHub couldn't be reached), on by default, with a switch in Preferences. It never downloads anything, and only a version number is taken from the answer. Another exception needs its own ADR.
+- **A printer's web page** in the Printers tab (`ui.web_view`, [ADR-0029](../adr/0029-printer-page-in-the-app.md)) loads only when the user opens the tab for a printer whose address they entered. The page is untrusted: no bridge to the app, no scripts run in it, no way off the printer's address. The address stays in the user's preferences and out of projects, presets, logs and bug reports.
 - Any local or network API requires authentication (a per-session token) plus Origin/Host checks, and nothing listens by default.
 - Printer credentials go in the OS credential store (Windows Credential Manager via `keyring`), never in preset files, logs or sync folders.
 

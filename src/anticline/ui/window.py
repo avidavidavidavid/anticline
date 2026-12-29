@@ -2,9 +2,8 @@
 
 Context:
     S4 step 3, the first launchable UI (ui-spec "Layout"). Prepare shows the viewport
-    and the floating panel; Preview draws the sliced toolpath; Printers is a placeholder
-    for printer control (send to printer, the printer's own web page). The panel's
-    Process section gets its generated settings in step 4.
+    and the floating panel; Preview draws the sliced toolpath; Printers shows the
+    printer's own web page (ADR-0029).
 """
 
 from __future__ import annotations
@@ -116,6 +115,7 @@ from anticline.settings.prefs import (
     with_update_prefs,
 )
 from anticline.settings.presets import LayerKind
+from anticline.settings.printer_address import printer_address, with_printer_address
 from anticline.settings.schema import Scope, SettingError
 from anticline.settings.session import SettingsSession
 from anticline.sim.collision import machine_cone
@@ -153,6 +153,7 @@ from anticline.ui.placement_view import (
 )
 from anticline.ui.preferences_ui import PreferencesDialog
 from anticline.ui.presets_ui import PresetRow, SettingsDialog, confirm, inform, warn
+from anticline.ui.printer_page import AddressEdit, PagePrinter, PrinterPage, address_group
 from anticline.ui.settings_view import SettingsView
 from anticline.ui.startup import DEV_MODELS_DIR, Startup
 from anticline.ui.theme import TOKENS, Tokens
@@ -174,14 +175,6 @@ MIN_WINDOW_W: Final = 720
 CELEBRATED_KEY: Final = "celebrated_first_nonplanar_slice"
 """Preferences ``extensions`` key: the first-non-planar-slice confetti has run."""
 MIN_WINDOW_H: Final = 480
-
-PLACEHOLDERS: Final = {
-    "Printers": (
-        "Printers is coming soon: send a sliced plate to your printer and open the printer's "
-        "own web page (for example Mainsail or Fluidd on Klipper) right here."
-    ),
-}
-
 
 MAX_PLATE_NAME_CHARS: Final = 40
 """Longest plate name that can be typed; longer ones from a file are cut on the label."""
@@ -574,11 +567,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._left_out = ""  # what the notice strip said last
         self._job_started = 0.0  # perf_counter time the running job began
         self._color_mode = "feature"  # Preview colouring (S17): feature, height or flow
-        for name, text in PLACEHOLDERS.items():
-            label = QtWidgets.QLabel(text)
-            label.setObjectName("Caption")
-            label.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-            self._page_index[name] = self.pages.addWidget(label)
+        self.printer_page = PrinterPage(qt_open_url, tokens)
+        self.printer_page.address_changed.connect(self._save_printer_address)
+        self._page_index["Printers"] = self.pages.addWidget(self.printer_page)
 
         self.panel = FloatingPanel(self, self.viewport.widget, tokens)
         self.tracker = PanelTracker(self.panel, self)
@@ -878,14 +869,45 @@ class MainWindow(QtWidgets.QMainWindow):
         """Open the dialog with every setting of a printer or filament preset."""
         scope = Scope.MACHINE if kind is LayerKind.MACHINE else Scope.FILAMENT
         what = "Printer" if kind is LayerKind.MACHINE else "Filament"
+        address = self._address_edit() if kind is LayerKind.MACHINE else None
         dialog = SettingsDialog(
-            self, f"{what} settings: {self.session.selected(kind)}", self.session, (scope,)
+            self,
+            f"{what} settings: {self.session.selected(kind)}",
+            self.session,
+            (scope,),
+            above=address_group(address, has_page=self._page_printer().has_page)
+            if address is not None
+            else None,
+            finish=address.commit if address is not None else None,
         )
         dialog.view.text_defaults = self._builtin_gcode
         dialog.view.values_changed.connect(self._refresh_presets)
         dialog.save_clicked.connect(lambda: self.save_preset(kind, dialog))
         dialog.exec()
         self._after_preset_change()
+
+    def _address_edit(self) -> AddressEdit:
+        """The field for the current printer's web address; saves when it is left (ADR-0029)."""
+        edit = AddressEdit(self._page_printer().address)
+        edit.field.editingFinished.connect(edit.commit)
+        edit.saved.connect(lambda url, m=self._machine_id: self._save_printer_address(m, url))
+        return edit
+
+    def _page_printer(self) -> PagePrinter:
+        """What the Printers tab needs to know about the current printer."""
+        machine_id = self._machine_id
+        return PagePrinter(
+            id=machine_id,
+            name=entry_for(self._startup.system, machine_id).name,
+            has_page=self._current_machine().post_processor.dialect == "klipper",
+            address=printer_address(self._prefs, machine_id),
+        )
+
+    def _save_printer_address(self, machine_id: str, url: str) -> None:
+        """Remember a printer's web address in the preferences, and show its page."""
+        prefs = with_printer_address(self._prefs, machine_id, url)
+        self._save_prefs(extensions=dict(prefs.extensions))
+        self.printer_page.set_printer(self._page_printer())
 
     def _builtin_gcode(self, key: str) -> str:
         """The current printer's built-in start or end G-code, for the text editor.
@@ -1668,6 +1690,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.set_scope("Global")
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:  # noqa: N802
+        self.printer_page.close_page()
         self._job_cancel.set()
         self._job_timer.stop()
         self._session.close()
@@ -2250,6 +2273,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for head in machine.toolheads:
             self.nozzle_combo.addItem(f"{head.nozzle_diameter_mm:g} mm")
         self.printer.set_summary(entry_for(self._startup.system, self._machine_id).name)
+        self.printer_page.set_printer(self._page_printer())
 
     def _machine_changed(self, index: int) -> None:
         """Switch to another printer; slices, finished or running, were for the old one."""
@@ -2297,6 +2321,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.viewport.set_preview(name == "Preview")
         if name == "Preview":
             self.arm_lay_flat(False)
+        if name == "Printers":
+            self.printer_page.open()
+        else:
+            self.printer_page.leave()
         self.refresh_project()
 
     # ------------------------------------------------------------------ slicing (S7, S8-lite)

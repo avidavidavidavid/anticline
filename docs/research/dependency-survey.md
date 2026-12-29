@@ -85,6 +85,7 @@ Runtime:
 
 ```
 PySide6-Essentials==6.12.0      # 6.12.1 (2026-12-01) once it has soaked, after 2026-12-15
+PySide6-Addons==6.12.0          # QtWebView only (ADR-0029); same version as Essentials, always
 pygfx==0.18.0
 rendercanvas==3.0.1             # 3.1.0 is 1 day old; smoke-test with pygfx 0.18, fall back to 2.7.2
 wgpu==0.33.0
@@ -122,9 +123,24 @@ pyinstaller-hooks-contrib==2026.10
 
 Not in S1: build123d, PySide6 meta-package, cadquery-ocp (VTK), pydantic, maturin.
 
+### PySide6-Addons 6.12.0 (vetted 2026-12-29 for the Printers tab)
+
+Verdict of the `security-auditor`: accepted with conditions, all met in [ADR-0029](../adr/0029-printer-page-in-the-app.md).
+
+| Check | Result |
+|---|---|
+| Need | `QtWebView` (Microsoft Edge WebView2 in a Qt window) is only in Addons |
+| Identity | Qt for Python team, same project and release as Essentials, which it requires in exactly this version |
+| Integrity | No attestation on PyPI. The Windows wheel's SHA-256 (`98d8d620…78b02b0`) matches PyPI and `uv.lock` |
+| Vulnerabilities | None known for 6.12.0 (PyPI, OSV, `pip-audit`). Qt's own advisories aren't mapped to the package: check them before each release |
+| License | LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only |
+| Age | Uploaded 2026-10-08, before the quarantine cutoff |
+| Contents | No Chromium. Also Qt Multimedia with FFmpeg, 3D, Charts and more, which we don't import. **The installer gets only `QtWebView.pyd`, `Qt6WebView.dll` and `qtwebview_webview2.dll`**; `packaging/anticline.spec` stops the build otherwise |
+| Exit plan | Everything is behind `ui.web_view`; the fallback is the user's browser |
+
 ## 2. Decisions on "vs" pairs
 
-- **PySide6-Essentials over PySide6:** same Qt core, drops WebEngine/Chromium and Addons; smaller native attack surface and update churn.
+- **PySide6-Essentials over PySide6:** same Qt core, drops WebEngine/Chromium and Addons; smaller native attack surface and update churn. Since 2026-12-29 Addons is installed too, for one module (end of §1).
 - **cadquery-ocp-novtk over cadquery-ocp:** we render in pygfx, so avoid the pinned `vtk==9.6.2` stack and its DLL freeze burden.
 - **msgspec over pydantic:** zero dependencies and strict typed decoding suffice for versioned project files; revisit only if complex validation UX is needed.
 - **build123d:** defer; optional extra only if a CAD-scripting feature is approved.

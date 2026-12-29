@@ -87,6 +87,7 @@ Anchors can also blend straight into the next anchor above them. See [ADR-0010](
 <sup>\*</sup> Please share any measurements or printer profiles you make and test in a GitHub issue with the `enhancement` label, and they'll be included in upcoming releases!
 
 - **Operating system:** Windows 10 and 11. Linux and macOS are untested. The dependencies publish wheels for them, so reports are welcome.
+- **Printers tab:** shows the web page of a Klipper printer (Fluidd or Mainsail) inside the app. Enter the printer's IP address there or in the printer settings. It uses Microsoft Edge WebView2, so Windows only.
 - **In development:** fin supports, and a fix for wave overhangs on gently sloped undersides. Features that are still in development are labelled in the app.
 - **Feature status** is tracked in [FEATURES.md](docs/FEATURES.md), print quality issue by issue in [print-quality.md](docs/test-prints/print-quality.md), and the plan in [PLAN.md](docs/PLAN.md).
 

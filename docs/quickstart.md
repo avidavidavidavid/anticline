@@ -37,6 +37,6 @@ Anticline is a slicer for FDM 3D printers whose layers don't have to be flat: th
 - Export is checked for collisions and machine limits; if it refuses, the message says why. Don't work around it.
 - The P1S prints curved layers up to about 5.5°. The H2D can slice and preview, but not export yet. The Qidi Plus 4's clearance is an estimate.
 - Wave overhangs work on flat layers only.
-- No code signing and no automatic updates yet.
+- No code signing yet, and updates are announced but not installed automatically.
 
 Anticline is free software under the GNU AGPL v3.0 or later.

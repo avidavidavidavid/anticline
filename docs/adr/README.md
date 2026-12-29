@@ -34,5 +34,6 @@ Statuses: `Proposed`, `Accepted`, `Superseded by NNNN`. Never edit an accepted A
 | [0026](0026-trusted-issue-reporters.md) | Trusted reporters' issues don't need the label | Accepted 2026-12-27 |
 | [0027](0027-several-build-plates.md) | Several build plates, side by side | Accepted 2026-12-28 |
 | [0028](0028-check-for-updates.md) | The app checks for updates when it starts | Accepted 2026-12-28 |
+| [0029](0029-printer-page-in-the-app.md) | The Printers tab shows the printer's own web page | Accepted 2026-12-29 |
 
 New ADRs start from the [template](0000-template.md).
