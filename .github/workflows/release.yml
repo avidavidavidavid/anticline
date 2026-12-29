@@ -111,8 +111,11 @@ jobs:
       - name: Build the app (PyInstaller)
         run: uv run --frozen --no-sync pyinstaller packaging/anticline.spec --noconfirm --distpath out/dist --workpath out/build
 
+      # Loads everything the app needs at start. If that fails, the app shows an error
+      # window and waits for a click that never comes, hence the time limit.
       - name: Check the app reports its version
         shell: pwsh
+        timeout-minutes: 3
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
