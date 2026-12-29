@@ -59,10 +59,13 @@ MAX_ANCHOR_IDS: Final = 1_000_000
 """Most anchor face or triangle ids one body may list (S12)."""
 MAX_RATIO: Final = 200
 """Largest uncompressed/compressed size ratio accepted for an entry (zip bombs)."""
-_SOURCE_MEMBER = re.compile(r"^sources/\d{1,6}\.(step|stp|iges|igs|brep|brp|stl|obj)$")
-_HEX64 = re.compile(r"^[0-9a-f]{64}$")
-_ID = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
-"""Body and source ids, machine ids and plate types: short, plain identifiers."""
+_SOURCE_MEMBER = re.compile(r"^sources/\d{1,6}\.(step|stp|iges|igs|brep|brp|stl|obj)\Z")
+_HEX64 = re.compile(r"^[0-9a-f]{64}\Z")
+_ID = re.compile(r"^[A-Za-z0-9_.-]{1,64}\Z")
+"""Body and source ids, machine ids and plate types: short, plain identifiers.
+
+``\\Z`` rather than ``$``, which would also accept a line break at the end.
+"""
 _COMPRESSION: Final = frozenset({zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED})
 _EOCD: Final = struct.Struct("<4s4H2LH")
 """End of central directory record (22 bytes, then the archive comment)."""
@@ -175,6 +178,15 @@ class ProjectDoc(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_field
 
 
 _DECODER: Final = msgspec.json.Decoder(ProjectDoc)
+
+
+class _Header(msgspec.Struct):
+    """The version alone, read first (other fields are ignored)."""
+
+    schema_version: int
+
+
+_HEADER_DECODER: Final = msgspec.json.Decoder(_Header)
 
 
 @dataclass(frozen=True, slots=True)
@@ -373,6 +385,10 @@ def _read_archive(archive: zipfile.ZipFile, folder: Path, extracted: dict[str, P
     _check_entry(manifest, MAX_MANIFEST_BYTES)
     with archive.open(manifest) as f:
         data = f.read(MAX_MANIFEST_BYTES + 1)
+    # The version comes first: a newer file has fields this version doesn't know, and
+    # "update to open it" helps more than the name of the first unknown field.
+    header = decode_json(_HEADER_DECODER, data, source="project.json", max_bytes=MAX_MANIFEST_BYTES)
+    _check_version(header.schema_version)
     doc = decode_json(_DECODER, data, source="project.json", max_bytes=MAX_MANIFEST_BYTES)
     _validate(doc)
     total = 0
@@ -440,11 +456,15 @@ def plates_of(doc: ProjectDoc) -> tuple[PlateDoc, ...]:
     return (PlateDoc(plate_type=doc.plate_type if isinstance(doc.plate_type, str) else ""),)
 
 
-def _validate(doc: ProjectDoc) -> None:
-    if doc.schema_version > PROJECT_SCHEMA_VERSION:
+def _check_version(version: int) -> None:
+    """Refuse a file of a schema version that this Anticline can't read."""
+    if version > PROJECT_SCHEMA_VERSION:
         raise ProjectFileError("this project was saved by a newer Anticline; update to open it")
-    if doc.schema_version < 1:
-        raise ProjectFileError(f"invalid schema_version {doc.schema_version}")
+    if version < 1:
+        raise ProjectFileError(f"invalid schema_version {version}")
+
+
+def _validate(doc: ProjectDoc) -> None:
     if len(doc.sources) > MAX_SOURCES or len(doc.bodies) > MAX_BODIES:
         raise ProjectFileError("the project has too many sources or bodies")
     if not _ID.match(doc.machine_id):

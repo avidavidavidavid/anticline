@@ -1049,6 +1049,16 @@ def test_all_plates_with_stdout_is_a_usage_error(
     assert rec.sliced_plates == []
 
 
+@pytest.mark.parametrize("options", [[], ["--all-plates"]])
+def test_an_output_without_a_file_name_is_a_usage_error(
+    options: list[str], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = [str(_placeholder(tmp_path)), "--builtin-only", *options, "-o", "."]
+    code, _out, err = _run(argv, capsys)
+    assert code == EXIT_USAGE
+    assert "file name" in err
+
+
 def test_without_options_the_active_plate_is_sliced_with_a_warning(
     tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -288,6 +288,10 @@ def test_a_plate_name_of_only_control_characters_becomes_unnamed(tmp_path: Path)
         (lambda raw: raw["bodies"][0].__setitem__("plate", 3), "doesn't exist"),
         (lambda raw: raw["bodies"][0].pop("plate"), "doesn't exist"),
         (lambda raw: raw["plates"][0].__setitem__("plate_type", "../x"), "plate type"),
+        (lambda raw: raw["plates"][0].__setitem__("plate_type", "textured_pei\n"), "plate type"),
+        (lambda raw: raw.__setitem__("machine_id", "a1_mini\n"), "machine id"),
+        # The version is judged before the fields, which a newer file may have more of.
+        (lambda raw: raw.update(schema_version=4, beds=[]), "newer Anticline"),
         (lambda raw: raw["plates"][0].__setitem__("extra", 1), "extra"),
     ],
 )

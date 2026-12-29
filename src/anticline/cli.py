@@ -599,6 +599,8 @@ def run_slice(
     project_path: Path = args.project
     shown_name = "stdin" if from_stdin else clean_text(project_path.name, 200)
     output: Path = args.output or project_path.with_suffix(".gcode")
+    if not output.name:  # such as -o . or -o C:\
+        raise CliError("-o needs a file name, not a folder", EXIT_USAGE)
 
     def keep_project(target: Path) -> None:
         """Refuse to write over the project itself."""
