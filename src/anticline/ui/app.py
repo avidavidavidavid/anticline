@@ -14,6 +14,7 @@ import logging
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Final
 
 from PySide6 import QtCore, QtWidgets
 from rendercanvas.qt import loop
@@ -30,6 +31,9 @@ from anticline.ui.viewport import select_gpu
 from anticline.ui.window import MainWindow
 
 log = logging.getLogger(__name__)
+
+UPDATE_CHECK_DELAY_MS: Final = 3000
+"""The update check waits until the window is up, so it never slows the start."""
 
 
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
@@ -134,6 +138,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.project is not None:
         project: Path = args.project
         QtCore.QTimer.singleShot(0, lambda: window.open_project_path(project, ask=False))
+    if args.smoke is None:  # launch checks stay off the network (ADR-0028)
+        QtCore.QTimer.singleShot(UPDATE_CHECK_DELAY_MS, window.updates.at_startup)
     if args.smoke is not None:
         close_ms = int(args.smoke * 1000)
         if args.screenshot is not None:

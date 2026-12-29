@@ -79,6 +79,12 @@ QWidget#TopBar {{ background: {t.bg}; border-bottom: 1px solid {t.divider}; }}
 QFrame#NoticeBar {{ background: {t.surface}; border: 0; border-left: 4px solid {t.modified};
     border-bottom: 1px solid {t.divider}; }}
 QFrame#NoticeBar QLabel {{ color: {t.modified_value}; }}
+QFrame#UpdateNotice {{ background: {t.surface}; border: 0; border-left: 4px solid {t.accent};
+    border-bottom: 1px solid {t.divider}; }}
+QFrame#UpdateNotice QLabel {{ color: {t.text}; }}
+QToolButton#NoticeAction {{ background: transparent; border: 1px solid {t.border};
+    border-radius: 6px; color: {t.text}; padding: 0 10px; min-height: 22px; }}
+QToolButton#NoticeAction:hover {{ background: {t.surface_hover}; }}
 QToolButton#NoticeClose {{ background: transparent; border: 0; border-radius: 4px;
     color: {t.text_muted}; font-size: 16px; min-width: 22px; min-height: 22px; }}
 QToolButton#NoticeClose:hover {{ background: {t.surface_hover}; color: {t.text}; }}
