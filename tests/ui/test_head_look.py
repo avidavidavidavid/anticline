@@ -253,7 +253,7 @@ def _viewport() -> Viewport:
     vp._toolhead_group = gfx.Group()
     vp._toolhead_enabled = False
     vp._preview_on = False
-    vp._toolpath_positions = None
+    vp._drawing = None
     return vp
 
 

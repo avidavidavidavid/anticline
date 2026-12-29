@@ -26,11 +26,13 @@ from anticline.model.placement import set_position
 from anticline.model.plate_layout import footprint_centre
 from anticline.model.primitives import Shape, SurfaceSpec, surface_body
 from anticline.model.project import MAX_PLATES, History, Plate, Project
-from anticline.post.bambu import GcodeResult
+from anticline.post.bambu import GcodeResult, PrintEstimate
 from anticline.slicing.planner import SliceResult
 from anticline.toolpath.ir import Feature, ToolpathBuilder
+from anticline.toolpath.safety import SafetyReport, Violation
 from anticline.ui import window as window_module
 from anticline.ui.startup import load_startup
+from anticline.ui.viewport import color_range
 from anticline.ui.window import MAX_PLATE_NAME_CHARS
 
 pytestmark = pytest.mark.gui
@@ -51,6 +53,10 @@ class _FakeViewport:
         self.plates: list[tuple[tuple[str, ...], int]] = []
         self.others: dict[int, tuple[Body, ...]] = {}
         self.framed = 0
+        self.toolpath_calls: list[tuple[Any, str, dict[int, Any], Any]] = []
+        self.violation_calls: list[tuple[Any, dict[int, Any]]] = []
+        self.estimates: list[list[str] | None] = []
+        self.cuts: list[int] = []
 
     def set_plates(self, labels: Any, active: int = 0) -> None:
         self.plates.append((tuple(labels), active))
@@ -63,8 +69,24 @@ class _FakeViewport:
     ) -> None:
         self.others = {i: tuple(b) for i, b in (others or {}).items()}
 
-    def set_toolpath(self, toolpath: Any, *_args: Any) -> None:
+    def set_toolpath(
+        self,
+        toolpath: Any,
+        color_by: str = "feature",
+        others: Any = None,
+        value_range: Any = None,
+    ) -> None:
         self.toolpath = toolpath
+        self.toolpath_calls.append((toolpath, color_by, dict(others or {}), value_range))
+
+    def set_violations(self, points: Any, others: Any = None) -> None:
+        self.violation_calls.append((points, dict(others or {})))
+
+    def set_estimate(self, lines: Any) -> None:
+        self.estimates.append(None if lines is None else list(lines))
+
+    def show_up_to(self, segments: int) -> None:
+        self.cuts.append(segments)
 
     @property
     def toolpath_segment_count(self) -> int:
@@ -90,6 +112,9 @@ class _Slicer:
         self.entered: dict[str, threading.Event] = {}
         self.toolpaths: dict[tuple[str, ...], Any] = {}
         self.skipped: dict[str, tuple[str, ...]] = {}
+        self.heights: dict[str, float] = {}  # bead height by the plate's first body id
+        self.segments: dict[str, int] = {}  # segments by the plate's first body id
+        self.unsafe: dict[str, tuple[float, float, float]] = {}
 
     def started(self, body_id: str) -> bool:
         event = self.entered.get(body_id)
@@ -109,9 +134,9 @@ class _Slicer:
         low, _high = plate.bodies[0].world_bounds()
         builder = ToolpathBuilder()
         builder.extrude(
-            [[low[0], low[1], 0.2], [low[0] + 5.0, low[1], 0.2]],
+            [[low[0] + 5.0 * i, low[1], 0.2] for i in range(self.segments.get(ids[0], 1) + 1)],
             width=0.42,
-            height=0.2,
+            height=self.heights.get(ids[0], 0.2),
             feed=50,
             feature=Feature.OUTER_WALL,
             layer=0,
@@ -119,6 +144,9 @@ class _Slicer:
         toolpath = builder.build()
         self.toolpaths[ids] = toolpath
         result = SliceResult(toolpath, 1, 1.0, skipped_parts=self.skipped.get(ids[0], ()))
+        if ids[0] in self.unsafe:
+            report = SafetyReport((Violation(1, self.unsafe[ids[0]], "too close"),), 1)
+            return result, report
         return result, SimpleNamespace(ok=True, total=0, violations=())
 
 
@@ -1384,3 +1412,248 @@ def test_plates_menu_has_add_rename_and_remove(win: window_module.MainWindow) ->
     menu = win.toolbar.buttons["plates"].menu()
     assert menu is not None
     assert [a.text() for a in menu.actions()] == ["Add plate", "Rename plate…", "Remove plate"]
+
+
+# ------------------------------------------------- Preview shows every sliced plate
+def _sliced_three(qtbot: QtBot, win: window_module.MainWindow, slicer: _Slicer) -> dict[str, Any]:
+    """Plates a, b, c sliced with 2, 3 and 1 segments and bead heights 0.2, 0.3 and 0.1 mm."""
+    slicer.segments = {"a": 2, "b": 3, "c": 1}
+    slicer.heights = {"a": 0.2, "b": 0.3, "c": 0.1}
+    _load(win, _project(_plate("a"), _plate("b"), _plate("c")))
+    win.slice_all()
+    _finish(qtbot, win)
+    return {name: slicer.toolpaths[(name,)] for name in "abc"}
+
+
+def _last(win: window_module.MainWindow) -> tuple[Any, str, dict[int, Any], Any]:
+    return _vp(win).toolpath_calls[-1]
+
+
+def test_after_slice_all_every_toolpath_reaches_the_viewport(
+    qtbot: QtBot, win: window_module.MainWindow, slicer: _Slicer
+) -> None:
+    paths = _sliced_three(qtbot, win, slicer)
+    toolpath, _mode, others, _span = _last(win)
+    assert toolpath is paths["a"]  # the active plate first
+    assert sorted(others) == [1, 2]
+    assert others[1] is paths["b"]
+    assert others[2] is paths["c"]
+
+
+def test_switching_plates_swaps_them_and_resets_the_slider_to_the_new_plates_count(
+    qtbot: QtBot, win: window_module.MainWindow, slicer: _Slicer
+) -> None:
+    paths = _sliced_three(qtbot, win, slicer)
+    win.activate_plate(2)
+    toolpath, _mode, others, _span = _last(win)
+    assert toolpath is paths["c"]
+    assert sorted(others) == [0, 1]
+    assert others[0] is paths["a"]
+    assert (win.preview_slider.maximum(), win.preview_slider.value()) == (1, 1)
+    win.activate_plate(1)
+    assert _last(win)[0] is paths["b"]
+    assert (win.preview_slider.maximum(), win.preview_slider.value()) == (3, 3)
+
+
+def test_a_plate_without_a_slice_has_no_active_toolpath_but_the_others_show(
+    qtbot: QtBot, win: window_module.MainWindow, slicer: _Slicer
+) -> None:
+    paths = _sliced_three(qtbot, win, slicer)
+    win.add_plate()
+    toolpath, _mode, others, _span = _last(win)
+    assert toolpath is None
+    assert sorted(others) == [0, 1, 2]
+    assert others[0] is paths["a"]
+    assert win.preview_slider.maximum() == 0
+
+
+def test_editing_one_plate_drops_only_its_toolpath(
+    qtbot: QtBot, win: window_module.MainWindow, slicer: _Slicer
+) -> None:
+    paths = _sliced_three(qtbot, win, slicer)
+    win.commit(win.project.edit_body("b", _nudge))
+    toolpath, _mode, others, _span = _last(win)
+    assert toolpath is paths["a"]
+    assert list(others) == [2]
+    assert others[2] is paths["c"]
+
+
+def test_removing_a_plate_shifts_the_indices(
+    qtbot: QtBot, win: window_module.MainWindow, slicer: _Slicer
+) -> None:
+    paths = _sliced_three(qtbot, win, slicer)
+    win.commit(win.project.without_plate(0))
+    toolpath, _mode, others, _span = _last(win)
+    assert toolpath is paths["b"]  # the plate that took the active one's place
+    assert list(others) == [1]
+    assert others[1] is paths["c"]
+
+
+def test_a_new_slice_of_another_plate_leaves_the_slider_where_the_user_put_it(
+    qtbot: QtBot, win: window_module.MainWindow, slicer: _Slicer
+) -> None:
+    slicer.segments = {"a": 4}
+    _load(win, _project(_plate("a"), _plate("b")))
+    _slice_plate(qtbot, win, 0)
+    assert win.preview_slider.maximum() == 4
+    win.preview_slider.setValue(2)  # the user scrubs
+    win._start_slice(1)  # plate b is sliced while a is still the active one
+    _finish(qtbot, win)
+    assert win.project.active == 0
+    assert (win.preview_slider.maximum(), win.preview_slider.value()) == (4, 2)
+    assert _vp(win).cuts[-1] == 2  # and the viewport was told to cut there again
+    assert sorted(_last(win)[2]) == [1]
+
+
+def test_changing_the_colours_reaches_all_plates_and_the_range_spans_all(
+    qtbot: QtBot, win: window_module.MainWindow, slicer: _Slicer
+) -> None:
+    paths = _sliced_three(qtbot, win, slicer)
+    assert _last(win)[3] is None  # feature colours need no range
+    win.set_color_mode("height")
+    toolpath, mode, others, span = _last(win)
+    assert mode == "height"
+    assert toolpath is paths["a"]
+    assert sorted(others) == [1, 2]
+    assert span == pytest.approx((0.1, 0.3), abs=1e-6)
+    win.set_color_mode("flow")
+    _toolpath, mode, _others, span = _last(win)
+    assert mode == "flow"
+    assert span == color_range(list(paths.values()), "flow")
+    low, high = span
+    assert low < high
+    win.set_color_mode("feature")
+    assert _last(win)[3] is None
+
+
+def test_the_colour_range_follows_the_plates_that_are_shown(
+    qtbot: QtBot, win: window_module.MainWindow, slicer: _Slicer
+) -> None:
+    _sliced_three(qtbot, win, slicer)
+    win.set_color_mode("height")
+    win.commit(win.project.edit_body("b", _nudge))  # b (0.3 mm) is no longer sliced
+    assert _last(win)[3] == pytest.approx((0.1, 0.2), abs=1e-6)
+
+
+def test_the_card_gives_the_shared_range_and_the_plates_own_one_if_it_differs(
+    qtbot: QtBot, win: window_module.MainWindow, slicer: _Slicer
+) -> None:
+    _sliced_three(qtbot, win, slicer)
+    win.set_color_mode("height")
+    card = win._preview_card()
+    assert "Colours: bead height, purple 0.100 to yellow 0.300 mm" in card
+    assert any(line.startswith("Bead height 0.200 to 0.200") for line in card)
+    win.set_color_mode("flow")
+    card = win._preview_card()
+    assert any(line.startswith("Colours: flow, purple") for line in card)
+    assert any(line.startswith("Flow ") for line in card)
+
+
+def test_the_card_leaves_out_the_plates_own_range_if_it_is_the_shared_one(
+    qtbot: QtBot, win: window_module.MainWindow, slicer: _Slicer
+) -> None:
+    _load(win, _project(_plate("a"), _plate("b")))  # the same bead height everywhere
+    win.slice_all()
+    _finish(qtbot, win)
+    win.set_color_mode("height")
+    card = win._preview_card()
+    assert "Colours: bead height, purple 0.200 to yellow 0.200 mm" in card
+    assert not any(line.startswith("Bead height") for line in card)
+    win.set_color_mode("flow")
+    card = win._preview_card()
+    assert any(line.startswith("Colours: flow") for line in card)
+    assert not any(line.startswith("Flow ") for line in card)
+
+
+def test_the_card_for_feature_colours_has_no_colour_line(
+    qtbot: QtBot, win: window_module.MainWindow, slicer: _Slicer
+) -> None:
+    _sliced_three(qtbot, win, slicer)
+    card = win._preview_card()
+    assert not any(line.startswith("Colours:") for line in card)
+    assert any(line.startswith("Bead height") for line in card)
+
+
+@pytest.fixture
+def estimates(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        window_module, "_estimate_safely", lambda *_a: PrintEstimate(600.0, 1000.0, 400.0, 1.2)
+    )
+
+
+def test_the_estimate_heading_has_no_plate_name_with_one_plate(
+    qtbot: QtBot, win: window_module.MainWindow, estimates: None
+) -> None:
+    _slice_plate(qtbot, win)
+    lines = _vp(win).estimates[-1]
+    assert lines is not None
+    assert lines[0] == "Estimate"
+
+
+def test_the_estimate_heading_names_the_plate_with_several_and_follows_a_rename(
+    qtbot: QtBot,
+    win: window_module.MainWindow,
+    estimates: None,
+    typed_name: Callable[[str, bool], None],
+) -> None:
+    _load(win, _project(_plate("a"), _plate("b")))
+    _slice_plate(qtbot, win, 1)
+    lines = _vp(win).estimates[-1]
+    assert lines is not None
+    assert lines[0] == "Estimate: Plate 2"
+    typed_name("Lid", True)
+    win.rename_plate()
+    lines = _vp(win).estimates[-1]
+    assert lines is not None
+    assert lines[0] == "Estimate: Lid"
+    win.activate_plate(0)  # not sliced: no box
+    assert _vp(win).estimates[-1] is None
+
+
+def test_unsafe_points_of_the_other_plates_are_passed_on(
+    qtbot: QtBot, win: window_module.MainWindow, slicer: _Slicer
+) -> None:
+    slicer.unsafe = {"b": (1.0, 2.0, 3.0), "a": (4.0, 5.0, 6.0)}
+    _load(win, _project(_plate("a"), _plate("b"), _plate("c")))
+    win.slice_all()
+    _finish(qtbot, win)
+    points, others = _vp(win).violation_calls[-1]
+    assert points.tolist() == [[4.0, 5.0, 6.0]]
+    assert sorted(others) == [1, 2]
+    assert others[1].tolist() == [[1.0, 2.0, 3.0]]
+    assert others[2].shape == (0, 3)
+
+
+def test_no_unsafe_points_when_nothing_is_sliced(win: window_module.MainWindow) -> None:
+    _load(win, _project(_plate("a"), _plate("b")))
+    points, others = _vp(win).violation_calls[-1]
+    assert points.shape == (0, 3)
+    assert others == {}
+
+
+# --------------------------------------------------------- the two helper functions
+def test_estimate_lines_names_the_plate_cleaned_and_cut() -> None:
+    estimate = PrintEstimate(600.0, 1000.0, 400.0, 1.2)
+    assert window_module.estimate_lines(estimate)[0] == "Estimate"
+    assert window_module.estimate_lines(estimate, "Lid")[0] == "Estimate: Lid"
+    dirty = window_module.estimate_lines(estimate, f"Li\x1b[31m{BIDI}\nd")
+    assert dirty[0] == "Estimate: Li[31md"
+    assert all("\x1b" not in line and BIDI not in line for line in dirty)
+    long = window_module.estimate_lines(estimate, "n" * 500)
+    assert long[0] == "Estimate: " + "n" * MAX_PLATE_NAME_CHARS
+    assert len(window_module.estimate_lines(estimate, "x")) == len(
+        window_module.estimate_lines(estimate)
+    )
+
+
+def test_unsafe_points_of_a_slice() -> None:
+    nothing = window_module.unsafe_points(None)
+    assert nothing.shape == (0, 3)
+    assert nothing.dtype == np.float64
+    empty = SliceResult(ToolpathBuilder().build(), 0, 0.0)
+    assert window_module.unsafe_points(window_module.PlateSlice((), empty)).shape == (0, 3)
+    report = SafetyReport(
+        (Violation(1, (1.0, 2.0, 3.0), "x"), Violation(5, (4.0, 5.0, 6.0), "y")), 2
+    )
+    sliced = window_module.PlateSlice((), empty, report)
+    assert window_module.unsafe_points(sliced).tolist() == [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]

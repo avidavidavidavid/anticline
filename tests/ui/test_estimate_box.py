@@ -60,7 +60,7 @@ def _viewport(monkeypatch: pytest.MonkeyPatch) -> Viewport:
     # set_preview's other jobs (toolpath group, gizmo, toolhead) are not under test.
     vp._toolpath_group = gfx.Group()
     vp._objects = gfx.Group()
-    vp._toolpath_positions = None
+    vp._drawing = None
     vp._toolhead_enabled = False
     vp._toolhead_group = gfx.Group()
     vp._gizmo = MagicMock()
