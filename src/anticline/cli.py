@@ -58,7 +58,12 @@ from anticline.io.importer import clean_text
 from anticline.io.project_codec import apply_settings, open_project_file
 from anticline.io.project_file import MAX_PROJECT_BYTES, ProjectFileError
 from anticline.machine.configfile import load_printers, machine_for
-from anticline.pipeline import build_gcode, export_gcode_file, slice_and_check
+from anticline.pipeline import (
+    build_gcode,
+    export_gcode_file,
+    skipped_parts_message,
+    slice_and_check,
+)
 from anticline.post.bambu import PostError, PostSettings, format_duration
 from anticline.settings.catalog import BUILTIN_CATALOG
 from anticline.settings.library import load_preset_library
@@ -533,6 +538,11 @@ def run_slice(
     except SliceError as exc:
         raise CliError(f"slicing failed: {exc}") from None
     sliced_s = time.perf_counter() - started
+    skipped = skipped_parts_message(sliced.skipped_parts)
+    if skipped:
+        warnings.append(skipped)
+        if not args.quiet:
+            err.write(f"warning: {clean_lines(skipped)}\n")
     try:
         if to_stdout:
             gcode = build_gcode(sliced.toolpath, machine, post_settings, plate_type)
@@ -561,6 +571,7 @@ def run_slice(
             "max_z_mm": round(gcode.max_z_mm, 3),
             "slice_s": round(sliced_s, 2),
             "total_s": round(total_s, 2),
+            "skipped_parts": [clean_text(n, MESSAGE_CHARS) for n in sliced.skipped_parts],
             "warnings": [clean_text(w, MESSAGE_CHARS) for w in warnings],
         }
         out.write(json.dumps(summary, allow_nan=False) + "\n")

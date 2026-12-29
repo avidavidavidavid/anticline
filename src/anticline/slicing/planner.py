@@ -318,6 +318,8 @@ class SliceResult:
             could not be built (tree supports, flat pieces beside a blend, or a
             support outside the layer field's domain; ADR-0019 v1). The UI warns
             and the log says which.
+        skipped_parts: Names of the parts left out because they aren't fully on the
+            bed, in plate order. Every caller must tell the user about them.
     """
 
     toolpath: Toolpath
@@ -326,6 +328,7 @@ class SliceResult:
     wave_fallback_mm2: float = 0.0
     support_blocked_mm2: float = 0.0
     support_skipped_curved: bool = False
+    skipped_parts: tuple[str, ...] = ()
 
 
 def printable_bodies(plate: Plate) -> list[Body]:
@@ -355,10 +358,11 @@ def slice_plate(
             (``ClearanceCone.max_layer_slope_deg``), or None if not measured (then
             only folding anchors are refused).
         bed_mm: The printable box (X, Y, Z sizes from the bed's front-left corner,
-            ``BuildVolume``), mm. A part outside it is refused before any slicing,
-            so a model too big for the bed fails in a moment, not after a full
-            slice (S20, owner 2026-12-06). None skips the check; the export gate
-            still checks every move.
+            ``BuildVolume``), mm. A part that isn't fully on the bed is left out
+            and named in ``SliceResult.skipped_parts`` (owner, 2026-12-28). A part
+            taller than the box is refused before any slicing, so it fails in a
+            moment, not after a full slice (S20, owner 2026-12-06). None skips the
+            check; the export gate still checks every move.
         cancel: Asked between parts and layers; when it returns True, slicing
             stops with ``SliceCancelled`` ("[stop slicing]", owner 2026-12-06). A
             single geometry call (a union, a cut) still runs to its end.
@@ -367,8 +371,9 @@ def slice_plate(
         The toolpath and some numbers about it.
 
     Raises:
-        SliceError: If there is nothing to print, a part floats above the bed, lies
-            wholly below it or doesn't fit in ``bed_mm``, a part isn't a closed
+        SliceError: If there is nothing to print (also if every part is off the
+            bed), a part floats above the bed, lies wholly below it or is taller
+            than ``bed_mm``, a part isn't a closed
             solid, or an anchor can't be used (too steep, folding, not covering its
             part, too close to the bed, or a case that comes in S16).
 
@@ -387,6 +392,7 @@ def slice_plate(
     bodies = printable_bodies(plate)
     if not bodies:
         raise SliceError("there is nothing to print: add a part to the plate")
+    bodies, skipped = _leave_out_off_bed(bodies, bed_mm)
     _check_on_plate(bodies, bed_mm)
     anchored = _anchored_parts(plate, bodies)
     flat_bodies = [b for b in bodies if not any(b is part for part, _anchors in anchored)]
@@ -496,7 +502,13 @@ def slice_plate(
         _plan_job(builder, job, settings, label=float(label))
     fallback = sum(job.wave_fallback.area for job in jobs if job.wave_fallback is not None)
     return SliceResult(
-        builder.build(), label + 1, volume, fallback, support_blocked, support_skipped
+        builder.build(),
+        label + 1,
+        volume,
+        fallback,
+        support_blocked,
+        support_skipped,
+        skipped_parts=skipped,
     )
 
 
@@ -1372,15 +1384,69 @@ def _check_layer_heights(settings: SliceSettings) -> None:
         )
 
 
+def off_bed_reason(body: Body, bed_mm: tuple[float, float, float]) -> str | None:
+    """Why a part isn't fully on the bed in X and Y, or None if it is.
+
+    Context:
+        Issue #2 (owner, 2026-12-28): parts can be parked beside the bed, and slicing
+        leaves them out. A part hanging over the edge counts too: printing half of it
+        would be useless. Only the part above the plate counts, so a sunk portion may
+        overhang the bed (``_solid`` cuts it off). A part wholly below the plate is
+        judged by its full outline.
+
+    Args:
+        body: The part as placed (bed coordinates, mm).
+        bed_mm: The printable box's X, Y and Z sizes, mm.
+
+    Returns:
+        A sentence for the user naming the part and the axis, or None.
+    """
+    lo, hi = _above_plate_bounds(body) or body.world_bounds()
+    for axis, name in ((0, "X"), (1, "Y")):
+        size = bed_mm[axis]
+        if lo[axis] < -EDGE_TOLERANCE_MM or hi[axis] > size + EDGE_TOLERANCE_MM:
+            return (
+                f"{body.name} is off the bed: {name} spans {lo[axis]:.1f} to "
+                f"{hi[axis]:.1f} mm, the bed is 0 to {size:g} mm"
+            )
+    return None
+
+
+def _leave_out_off_bed(
+    bodies: list[Body], bed_mm: tuple[float, float, float] | None
+) -> tuple[list[Body], tuple[str, ...]]:
+    """Split off the parts that aren't fully on the bed.
+
+    Args:
+        bodies: The printable parts, in plate order; at least one.
+        bed_mm: The printable box, mm; None keeps every part.
+
+    Returns:
+        (the parts to slice, the names of the parts left out), both in plate order.
+
+    Raises:
+        SliceError: If no part is left. It gives the first part's reason, because an
+            empty print is never what the user wanted.
+    """
+    if bed_mm is None:
+        return bodies, ()
+    reasons = [off_bed_reason(body, bed_mm) for body in bodies]
+    kept = [body for body, reason in zip(bodies, reasons, strict=True) if reason is None]
+    if not kept:
+        raise SliceError(next(reason for reason in reasons if reason is not None))
+    return kept, tuple(
+        body.name for body, reason in zip(bodies, reasons, strict=True) if reason is not None
+    )
+
+
 def _check_on_plate(bodies: list[Body], bed_mm: tuple[float, float, float] | None = None) -> None:
-    """Refuse parts that float above the bed, lie wholly below it, or don't fit.
+    """Refuse parts that float above the bed, lie wholly below it, or are too tall.
 
     Context:
         Runs before any slicing, so the cheap refusals come first (S20: a large mesh too
         long for the bed used to be refused by the export gate after a 161 s
         slice). A part partly below the plate is allowed: ``_solid`` cuts it at
-        z = 0. The fit is checked on the part above the plate only, so a part
-        whose sunk portion overhangs the bed still slices.
+        z = 0. Parts beside the bed are gone by now (``_leave_out_off_bed``).
     """
     for body in bodies:
         z_min = float(body.world_bounds()[0][2])
@@ -1393,14 +1459,7 @@ def _check_on_plate(bodies: list[Body], bed_mm: tuple[float, float, float] | Non
             raise SliceError(f"{body.name} is entirely below the plate; move it up")
         if bed_mm is None:
             continue
-        lo, hi = above
-        for axis, name in ((0, "X"), (1, "Y")):
-            size = bed_mm[axis]
-            if lo[axis] < -EDGE_TOLERANCE_MM or hi[axis] > size + EDGE_TOLERANCE_MM:
-                raise SliceError(
-                    f"{body.name} is off the bed: {name} spans {lo[axis]:.1f} to "
-                    f"{hi[axis]:.1f} mm, the bed is 0 to {size:g} mm"
-                )
+        _lo, hi = above
         if hi[2] > bed_mm[2] + EDGE_TOLERANCE_MM:
             raise SliceError(
                 f"{body.name} is {hi[2]:.1f} mm tall; the build height is {bed_mm[2]:g} mm"

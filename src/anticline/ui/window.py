@@ -17,7 +17,7 @@ import shutil
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final, Literal
 
@@ -82,7 +82,12 @@ from anticline.model.primitives import (
 )
 from anticline.model.project import History, Plate, Project
 from anticline.model.transform import Transform
-from anticline.pipeline import export_gcode_file, slice_and_check
+from anticline.pipeline import (
+    export_gcode_file,
+    machine_limits,
+    skipped_parts_message,
+    slice_and_check,
+)
 from anticline.post.bambu import (
     GcodeResult,
     GcodeTemplates,
@@ -114,6 +119,7 @@ from anticline.slicing.planner import (
     SliceError,
     SliceResult,
     SliceSettings,
+    off_bed_reason,
     printable_bodies,
 )
 from anticline.toolpath.flow import flow_summary, summary_lines
@@ -123,6 +129,7 @@ from anticline.ui.bug_report import BugReportDialog, open_folder
 from anticline.ui.confetti import animations_enabled
 from anticline.ui.head_look import head_look
 from anticline.ui.layer_slider import LayerSlider
+from anticline.ui.notice_bar import NoticeBar
 from anticline.ui.panel import (
     SHADOW_MARGIN,
     VIEWPORT_INSET,
@@ -225,7 +232,8 @@ def _slice_and_check(
     Context:
         ``pipeline.slice_and_check`` does the work, the same as ``anticline slice``:
         the toolhead's slope limit (S6) bounds the anchors (S15), parts off the bed
-        are refused first, and t_min respects the printer's minimum (PLAN §2.1).
+        are left out (``_sliced`` warns about them), and t_min respects the printer's
+        minimum (PLAN §2.1).
         Setting ``cancel`` stops slicing between layers and returns ``SLICE_STOPPED``.
 
     Returns:
@@ -279,6 +287,8 @@ def estimate_lines(estimate: PrintEstimate) -> list[str]:
     ]
 
 
+OFF_BED_LINE: Final = "Warning: not fully on the bed; left out when slicing"
+"""Info-card warning for a selected part that slicing will leave out (issue #2)."""
 SUPPORT_SKIPPED_LINE: Final = (
     "Some supports skipped on a part with anchors (not built yet; see the log)"
 )
@@ -453,6 +463,9 @@ class MainWindow(QtWidgets.QMainWindow):
         column.setSpacing(0)
         self.top_bar = TopBar(central, tokens)
         column.addWidget(self.top_bar)
+        self.notice = NoticeBar(central, tokens)
+        """Warnings that aren't popups, such as parts left out of the slice."""
+        column.addWidget(self.notice)
         self.pages = QtWidgets.QStackedWidget(central)
         column.addWidget(self.pages, 1)
         self.setCentralWidget(central)
@@ -974,8 +987,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
         Each paste goes the copied group's footprint width plus ``PASTE_GAP_MM`` to the
         right of the previous one, so repeated pastes line up instead of stacking, and
-        the copies keep their places relative to each other. The safety gate still
-        refuses a copy that ends up off the bed.
+        the copies keep their places relative to each other. A copy that ends up
+        off the bed is left out of the slice, with a warning.
         """
         originals = self._clipboard
         if not originals:
@@ -1937,6 +1950,9 @@ class MainWindow(QtWidgets.QMainWindow):
         """
         lines: list[str] = []
         if body.role is Role.PART and body.kind is BodyKind.SOLID:
+            bed_mm = machine_limits(self._current_machine()).bed_mm
+            if off_bed_reason(body, bed_mm) is not None:
+                lines.append(OFF_BED_LINE)
             stats = overhang_stats(body)
             if stats is not None:
                 lines.append(overhang_card_line(stats))
@@ -2289,6 +2305,8 @@ class MainWindow(QtWidgets.QMainWindow):
             return  # the plate changed while slicing; the result is already stale
         self._slice, self._sliced_project = result, project
         self._safety = report
+        # Not a popup (owner, 2026-12-28); it stays until this slice is dropped.
+        self.notice.show_text(clean_text(skipped_parts_message(result.skipped_parts), 500))
         self._maybe_celebrate(project)
         self._slice_seconds = seconds
         self.top_bar.output_button.setEnabled(True)
@@ -2356,24 +2374,31 @@ class MainWindow(QtWidgets.QMainWindow):
             lambda: _export_safely(
                 toolpath, machine, settings, plate, path, AIR_PRINT_LIFT_MM if air else None
             ),
-            lambda outcome: self._exported(path, outcome, air),
+            lambda outcome: self._exported(path, outcome, air, result.skipped_parts),
             f"Writing {clean_text(path.name, 80)}…",
         )
 
-    def _exported(self, path: Path, outcome: GcodeResult | str, air: bool = False) -> None:
-        """Report how the export went."""
+    def _exported(
+        self,
+        path: Path,
+        outcome: GcodeResult | str,
+        air: bool = False,
+        skipped: Sequence[str] = (),
+    ) -> None:
+        """Report how the export went, and which parts aren't in the file."""
         self.refresh_project()
         if isinstance(outcome, str):
             warn(self, "Export G-code", outcome)
             return
         minutes = math.ceil(outcome.estimated_time_s / 60.0)
+        left_out = f"\n\n{clean_text(skipped_parts_message(skipped), 500)}" if skipped else ""
         if air:
             inform(
                 self,
                 "Export air-print test",
                 f"Saved {path.name}\nAir-print test: {outcome.layer_count} layers raised "
                 f"{AIR_PRINT_LIFT_MM:g} mm, nothing extruded, bed unheated, about {minutes} min "
-                "of motion. Unload the filament before running it.",
+                f"of motion. Unload the filament before running it.{left_out}",
             )
             return
         # Plain text: the file name is shown as typed (SEC-011).
@@ -2382,7 +2407,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "Export G-code",
             f"Saved {path.name}\n{outcome.layer_count} layers, "
             f"{outcome.filament_g:.1f} g of filament, about {minutes} min of printing "
-            "(plus heating, levelling and the purge line).",
+            f"(plus heating, levelling and the purge line).{left_out}",
         )
 
     def _drop_slice(self) -> None:
@@ -2398,6 +2423,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         self._slice, self._sliced_project = None, None
         self._safety = None
+        self.notice.clear()
         self.top_bar.output_button.setEnabled(False)
         self.viewport.set_toolpath(None)
         self.viewport.set_estimate(None)

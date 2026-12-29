@@ -8,9 +8,12 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import trimesh
+from hypothesis import given
+from hypothesis import strategies as st
 from numpy.typing import NDArray
 
-from anticline.io.step_mesh import tessellate_step
+from anticline.io.step_mesh import TriMesh, tessellate_step
 from anticline.model.body import Body, Role, body_from_mesh
 from anticline.model.placement import set_position
 from anticline.model.project import Plate
@@ -21,10 +24,12 @@ from anticline.slicing.planner import (
     SliceError,
     SliceResult,
     SliceSettings,
+    off_bed_reason,
     printable_bodies,
     slice_plate,
 )
 from anticline.toolpath.ir import Feature, Toolpath, bead_area
+from anticline.toolpath.safety import EDGE_TOLERANCE_MM
 
 # A1 mini build volume: 180 x 180 x 180 mm (machine config builtin).
 BUILD_MM = 180.0
@@ -478,3 +483,135 @@ def test_from_values_missing_key_raises() -> None:
     del values["z_hop_mm"]
     with pytest.raises(KeyError):
         SliceSettings.from_values(values)
+
+
+# ---------------------------------------------------- parts that aren't on the bed
+
+BED = (180.0, 180.0, 180.0)
+
+
+def _box_body(name: str, lo: tuple[float, float, float], size: float = 10.0) -> Body:
+    """A closed cube with its low corner at ``lo`` (bed coordinates, mm)."""
+    box = trimesh.creation.box(extents=(size, size, size))
+    vertices = np.asarray(box.vertices, dtype=np.float64) + np.asarray(lo) + size / 2.0
+    mesh = TriMesh(vertices=vertices, faces=np.asarray(box.faces, dtype=np.int32))
+    return body_from_mesh(name, name, mesh)
+
+
+def test_off_bed_reason_none_for_a_part_on_the_bed() -> None:
+    """A part inside the bed has no reason to be left out."""
+    assert off_bed_reason(_box_body("ok", (50.0, 50.0, 0.0)), BED) is None
+
+
+def test_off_bed_reason_names_part_and_axis() -> None:
+    """The sentence names the part and the first offending axis."""
+    reason = off_bed_reason(_box_body("Lid", (175.0, 50.0, 0.0)), BED)
+    assert reason is not None
+    assert "Lid" in reason
+    assert "X" in reason
+    reason_y = off_bed_reason(_box_body("Lid", (50.0, -20.0, 0.0)), BED)
+    assert reason_y is not None
+    assert "Y" in reason_y
+
+
+def test_off_bed_reason_ignores_the_sunk_portion() -> None:
+    """Only the part above z = 0 counts: a sunk base may overhang the bed."""
+    base = trimesh.creation.box(extents=(40.0, 10.0, 8.0))
+    base.apply_translation((0.0, 50.0, -4.0 - 1.0))  # x -20..20, z -9..-1
+    tower = trimesh.creation.box(extents=(10.0, 10.0, 12.0))
+    tower.apply_translation((30.0, 50.0, 1.0 - 1.0 + 5.0))  # x 25..35, z -1..11
+    both = trimesh.util.concatenate([base, tower])
+    assert isinstance(both, trimesh.Trimesh)
+    mesh = TriMesh(
+        vertices=np.asarray(both.vertices, dtype=np.float64),
+        faces=np.asarray(both.faces, dtype=np.int32),
+    )
+    assert off_bed_reason(body_from_mesh("sunk", "sunk", mesh), BED) is None
+
+
+def test_off_bed_reason_judges_a_part_below_the_plate_by_its_outline() -> None:
+    """A part wholly below z = 0 is judged by its full outline."""
+    assert off_bed_reason(_box_body("deep", (-20.0, 50.0, -30.0)), BED) is not None
+    assert off_bed_reason(_box_body("deep", (50.0, 50.0, -30.0)), BED) is None
+
+
+def test_off_bed_part_is_left_out_and_toolpath_matches(dev_bodies: tuple[Body, Body]) -> None:
+    """An off-bed part is skipped; toolpath and volume equal slicing the kept part."""
+    cube, roof = dev_bodies
+    gone = set_position(roof, 300.0, 90.0, 0.0)
+    both = slice_plate(Plate(bodies=(gone, cube)), SliceSettings(), bed_mm=BED)
+    alone = slice_plate(Plate(bodies=(cube,)), SliceSettings(), bed_mm=BED)
+    assert both.skipped_parts == (gone.name,)
+    assert alone.skipped_parts == ()
+    assert both.part_volume_mm3 == pytest.approx(alone.part_volume_mm3, abs=1e-6)
+    assert both.toolpath.pos.shape == alone.toolpath.pos.shape
+    assert np.allclose(both.toolpath.pos, alone.toolpath.pos, atol=1e-6)
+
+
+def test_skipped_parts_keep_plate_order() -> None:
+    """Several left-out parts are named in plate order."""
+    plate = Plate(
+        bodies=(
+            _box_body("far-b", (300.0, 50.0, 0.0)),
+            _box_body("ok", (50.0, 50.0, 0.0)),
+            _box_body("far-a", (50.0, 400.0, 0.0)),
+        )
+    )
+    result = slice_plate(plate, SliceSettings(), bed_mm=BED)
+    assert result.skipped_parts == ("far-b", "far-a")
+
+
+def test_bed_none_skips_nothing() -> None:
+    """Without ``bed_mm`` nothing is left out, wherever the part is."""
+    plate = Plate(bodies=(_box_body("far", (300.0, 50.0, 0.0)),))
+    assert slice_plate(plate, SliceSettings()).skipped_parts == ()
+
+
+def test_all_parts_off_the_bed_raises() -> None:
+    """If nothing is left to print the slice fails, saying "off the bed"."""
+    plate = Plate(bodies=(_box_body("far", (300.0, 50.0, 0.0)),))
+    with pytest.raises(SliceError, match="off the bed"):
+        slice_plate(plate, SliceSettings(), bed_mm=BED)
+
+
+def test_off_bed_part_that_floats_or_is_too_tall_is_skipped_not_refused() -> None:
+    """A part beside the bed is skipped even if it also floats or is too tall."""
+    plate = Plate(
+        bodies=(
+            _box_body("ok", (50.0, 50.0, 0.0)),
+            _box_body("floating", (300.0, 50.0, 20.0)),
+            _box_body("tall", (300.0, 100.0, 0.0), size=200.0),  # 200 mm > 180 mm build height
+        )
+    )
+    result = slice_plate(plate, SliceSettings(), bed_mm=BED)
+    assert result.skipped_parts == ("floating", "tall")
+
+
+@pytest.mark.parametrize(
+    ("lo", "match"),
+    [
+        ((50.0, 50.0, 20.0), "floats"),
+        ((50.0, 50.0, -30.0), "below the plate"),
+        ((50.0, 50.0, 0.0), "build height"),
+    ],
+)
+def test_on_bed_part_still_refused(lo: tuple[float, float, float], match: str) -> None:
+    """A part on the bed that floats, is below the plate or is too tall is refused."""
+    bed = (180.0, 180.0, 5.0) if match == "build height" else BED
+    plate = Plate(bodies=(_box_body("p", lo),))
+    with pytest.raises(SliceError, match=match):
+        slice_plate(plate, SliceSettings(), bed_mm=bed)
+
+
+@given(
+    x=st.floats(-40.0, 220.0, allow_nan=False),
+    y=st.floats(-40.0, 220.0, allow_nan=False),
+)
+def test_property_skipped_exactly_when_outline_leaves_the_bed(x: float, y: float) -> None:
+    """A 10 mm box is skipped exactly when it leaves the bed by more than the tolerance."""
+    reason = off_bed_reason(_box_body("p", (x, y, 0.0)), BED)
+    margin = max(-x, -y, x + 10.0 - BED[0], y + 10.0 - BED[1])
+    if margin > EDGE_TOLERANCE_MM + 1e-9:
+        assert reason is not None
+    elif margin < EDGE_TOLERANCE_MM - 1e-9:
+        assert reason is None

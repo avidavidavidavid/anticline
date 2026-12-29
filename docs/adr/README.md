@@ -32,5 +32,7 @@ Statuses: `Proposed`, `Accepted`, `Superseded by NNNN`. Never edit an accepted A
 | [0024](0024-realistic-head-models-in-preview.md) | Realistic print heads in Preview | Accepted 2026-12-25 |
 | [0025](0025-slope-limit-by-direction.md) | A slope limit for each direction | Proposed 2026-12-25 |
 | [0026](0026-trusted-issue-reporters.md) | Trusted reporters' issues don't need the label | Accepted 2026-12-27 |
+| [0027](0027-several-build-plates.md) | Several build plates, side by side | Proposed 2026-12-28 |
+| [0028](0028-check-for-updates.md) | The app checks for updates when it starts | Accepted 2026-12-28 |
 
 New ADRs start from the [template](0000-template.md).

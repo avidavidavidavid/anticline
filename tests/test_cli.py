@@ -117,7 +117,11 @@ Fakes = Callable[..., Recorder]
 def fakes(monkeypatch: pytest.MonkeyPatch) -> Fakes:
     """Install fake open / slice / export steps; returns the installer."""
 
-    def install(project: Project | None = None, settings: SettingsDoc | None = None) -> Recorder:
+    def install(
+        project: Project | None = None,
+        settings: SettingsDoc | None = None,
+        skipped: tuple[str, ...] = (),
+    ) -> Recorder:
         rec = Recorder()
         opened = OpenedProject(
             project=project if project is not None else _project(),
@@ -130,7 +134,10 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> Fakes:
         def fake_slice(plate: Plate, settings: SliceSettings, machine: Any) -> tuple[Any, Any]:
             rec.slice_settings.append(settings)
             rec.machines.append(machine.id)
-            return SimpleNamespace(toolpath=[0, 1, 2]), SimpleNamespace(total=0)
+            return (
+                SimpleNamespace(toolpath=[0, 1, 2], skipped_parts=skipped),
+                SimpleNamespace(total=0),
+            )
 
         def fake_export(
             toolpath: Any, machine: Any, settings: PostSettings, plate_type: str, path: Path
@@ -638,6 +645,51 @@ def test_the_warning_is_hidden_by_quiet_but_kept_in_json(
     assert any("gold_sheet" in w for w in summary["warnings"])
 
 
+def test_skipped_parts_warn_on_stderr_and_exit_ok(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Left-out parts give a stderr warning, and the exit code stays 0."""
+    fakes(skipped=("Lid",))
+    code, _out, err = _run([str(_placeholder(tmp_path)), "--builtin-only"], capsys)
+    assert code == EXIT_OK
+    assert "warning:" in err
+    assert "Lid" in err
+
+
+def test_skipped_parts_in_json_and_warnings(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--json lists skipped_parts and repeats the message in warnings; -q hides stderr."""
+    fakes(skipped=("Lid", "Base"))
+    code, out, err = _run([str(_placeholder(tmp_path)), "--builtin-only", "--json", "-q"], capsys)
+    assert code == EXIT_OK
+    assert err == ""
+    summary = json.loads(out)
+    assert summary["skipped_parts"] == ["Lid", "Base"]
+    assert any("Lid" in w for w in summary["warnings"])
+
+
+def test_skipped_part_name_control_characters_never_reach_the_console(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Escape sequences in a part name are removed from the stderr line."""
+    fakes(skipped=(f"Lid{ESC}{BIDI}x",))
+    _code, _out, err = _run([str(_placeholder(tmp_path)), "--builtin-only"], capsys)
+    assert "\x1b" not in err
+    assert BIDI not in err
+    assert "Lid" in err
+
+
+def test_nothing_skipped_means_empty_list_and_no_warning(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With every part on the bed the list is empty and stderr is quiet."""
+    fakes()
+    _code, out, err = _run([str(_placeholder(tmp_path)), "--builtin-only", "--json"], capsys)
+    assert json.loads(out)["skipped_parts"] == []
+    assert "not fully on the bed" not in err
+
+
 def test_empty_plate_is_exit_1(
     tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -766,6 +818,7 @@ def test_json_output_is_one_object_with_the_documented_keys(
         "filament_mm",
         "filament_mm3",
         "max_z_mm",
+        "skipped_parts",
         "slice_s",
         "total_s",
         "warnings",

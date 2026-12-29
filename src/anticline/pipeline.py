@@ -19,9 +19,10 @@ Context:
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Final
 
 from anticline.machine.config import MachineConfig
 from anticline.model.project import Plate
@@ -39,7 +40,8 @@ class MachineLimits:
     Attributes:
         slope_limit_deg: The steepest layer slope the toolhead allows, degrees, or None
             if the machine has no clearance cone (anchors are then not slope-checked).
-        bed_mm: Build volume (x, y, z), mm; parts outside it are refused before slicing.
+        bed_mm: Build volume (x, y, z), mm. Parts beside the bed are left out of the
+            slice; a part that is too tall is refused.
         min_layer_mm: The printer's thinnest layer, mm (the floor of t_min).
     """
 
@@ -89,8 +91,8 @@ def slice_and_check(
         where the problems are.
 
     Raises:
-        SliceError: If the plate can't be sliced (nothing to print, a part off the
-            bed, a too-steep anchor, invalid settings ...).
+        SliceError: If the plate can't be sliced (nothing to print on the bed, a
+            too-steep anchor, invalid settings ...).
         SliceCancelled: If ``cancel`` returned True, including after the last layer
             (the gate is skipped then).
     """
@@ -105,6 +107,34 @@ def slice_and_check(
     if cancel is not None and cancel():
         raise SliceCancelled
     return result, check_print(result.toolpath, machine)
+
+
+MAX_NAMED_PARTS: Final = 5
+"""How many left-out parts a warning names before it only counts the rest."""
+
+
+def skipped_parts_message(names: Sequence[str]) -> str:
+    """The warning for parts that were left out because they are off the bed.
+
+    Context:
+        Issue #2 (owner, 2026-12-28): leaving parts out is fine as long as nobody
+        finds one missing after the print, so the app and the command line both say
+        it, in the same words.
+
+    Args:
+        names: ``SliceResult.skipped_parts``. The names come from files: show the
+            message as plain text and clean it for the console.
+
+    Returns:
+        One sentence, or "" if no part was left out.
+    """
+    if not names:
+        return ""
+    named = ", ".join(names[:MAX_NAMED_PARTS])
+    if len(names) > MAX_NAMED_PARTS:
+        named += f" and {len(names) - MAX_NAMED_PARTS} more"
+    count = "1 part is" if len(names) == 1 else f"{len(names)} parts are"
+    return f"{count} not fully on the bed and won't be printed: {named}"
 
 
 def export_gcode_file(
