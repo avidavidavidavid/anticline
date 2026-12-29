@@ -921,7 +921,7 @@ Each stage ends with its exit criteria met, docs updated, a review pass, and sma
 **2026-12-29: the Printers tab shows the printer's own web page (owner: Fluidd in the tab, its address in the printer settings; [ADR-0029](adr/0029-printer-page-in-the-app.md)).**
 - **Klipper printers:** Fluidd or Mainsail inside the app, on Microsoft Edge WebView2. It adds three small files to the installer, no browser engine.
 - **Bambu Lab printers** have no web page; the tab says so. Status and camera over the local network would be our own page: open (FEATURES).
-- **Packaging fix:** an app packaged on the owner's PC didn't start: PyInstaller picked up Git's OpenSSL instead of Python's, and the update check needs it. Releases are built on GitHub and weren't affected, but carried a stray copy from another program. The build recipe now takes only Python's own.
+- **Packaging fix:** PyInstaller looks libraries up on the PATH and takes the first copy, whoever it belongs to. An app packaged on the owner's PC got Git's OpenSSL and didn't start; releases, built on GitHub, worked but carried about 50 files of a Java installation. The build now sees only Windows and Python, and stops if anything else gets in.
 - **To do after 2027-01-09:** the pinned `cadquery-ocp-novtk`, `-proxy` and `-stubs` 8.0.1.1.0 were withdrawn on PyPI ("license fixes in newer release"). They still install from the lock. 8.0.1.2.0 came out on 2026-12-26 and is in quarantine until then; vet it and move the pins.
 
 ### Phase 3+ (post-MVP roadmap, so the reach goals have a home)
