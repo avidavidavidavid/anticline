@@ -17,7 +17,7 @@ The policy lives in [PLAN §6.4](../PLAN.md). This page is the working checklist
 - The G-code template engine evaluates a whitelisted expression subset only. Bound regex use, or avoid it.
 
 ## Network and secrets
-- No network access without an explicit user action.
+- No network access without an explicit user action. **One exception:** the update check at startup (`anticline.updates`, [ADR-0028](../adr/0028-check-for-updates.md)): one request a day to `api.github.com` (again at the next start if GitHub couldn't be reached), on by default, with a switch in Preferences. It never downloads anything, and only a version number is taken from the answer. Another exception needs its own ADR.
 - Any local or network API requires authentication (a per-session token) plus Origin/Host checks, and nothing listens by default.
 - Printer credentials go in the OS credential store (Windows Credential Manager via `keyring`), never in preset files, logs or sync folders.
 

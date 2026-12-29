@@ -33,7 +33,7 @@ Out of scope:
 - Imported CAD and mesh files are parsed in a **separate worker process** with a timeout, so a crash or hang can't take down the app.
 - No `eval`, `exec`, `pickle` or `shell=True` anywhere. The G-code template engine evaluates a whitelisted expression subset.
 - **Project and preset files are data.** They can never make anything run. Project files never carry start or end G-code.
-- No network access without an explicit user action. Printer credentials go in the OS credential store, never in preset files.
+- No network access without an explicit user action, with one exception: when it starts, the app asks GitHub at most once a day whether there is a newer version. It sends its name and version and nothing else (GitHub sees the IP address, as any website does), never downloads anything, and can be switched off in Preferences ([ADR-0028](docs/adr/0028-check-for-updates.md)). Printer credentials go in the OS credential store, never in preset files.
 - Dependencies are exact-pinned with hashes, wait out a 14-day quarantine before adoption, and are checked with `pip-audit`.
 - Non-planar toolpaths are checked against the toolhead's measured clearance before export. Printer profiles that haven't been measured are marked **UNTESTED**; check the clearance yourself before printing non-planar parts on them.
 

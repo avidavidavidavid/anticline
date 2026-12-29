@@ -106,11 +106,14 @@ from anticline.settings.library import PRESET_KINDS, load_preset_library, save_u
 from anticline.settings.prefs import (
     AnchorSelectionPrefs,
     PrefsFileError,
+    UpdatePrefs,
     anchor_selection_prefs,
     pinned_keys,
     save_prefs,
+    update_prefs,
     with_anchor_selection,
     with_pins,
+    with_update_prefs,
 )
 from anticline.settings.presets import LayerKind
 from anticline.settings.schema import Scope, SettingError
@@ -131,6 +134,7 @@ from anticline.toolpath.safety import SafetyReport
 from anticline.ui.bug_report import BugReportDialog, open_folder
 from anticline.ui.confetti import animations_enabled
 from anticline.ui.head_look import head_look
+from anticline.ui.issue_preview import qt_open_url
 from anticline.ui.layer_slider import LayerSlider
 from anticline.ui.notice_bar import NoticeBar
 from anticline.ui.panel import (
@@ -154,6 +158,7 @@ from anticline.ui.startup import DEV_MODELS_DIR, Startup
 from anticline.ui.theme import TOKENS, Tokens
 from anticline.ui.toolhead import clearance_cone_mesh, head_meshes, load_toolhead_model
 from anticline.ui.topbar import TopBar, svg_icon
+from anticline.ui.update_ui import UpdateChecker, UpdateNotice
 from anticline.ui.viewport import ANCHOR_COLOR, COLOR_MODES, Viewport, layer_stops
 from anticline.ui.widgets import NoWheelComboBox
 
@@ -507,6 +512,17 @@ class MainWindow(QtWidgets.QMainWindow):
         self.notice = NoticeBar(central, tokens)
         """Warnings that aren't popups, such as parts left out of the slice."""
         column.addWidget(self.notice)
+        self.update_notice = UpdateNotice(central, tokens)
+        column.addWidget(self.update_notice)
+        self.updates = UpdateChecker(
+            self,
+            self.update_notice,
+            load=lambda: update_prefs(self._prefs),
+            save=self._save_updates,
+            open_page=qt_open_url,
+            tell=lambda title, text: inform(self, title, text),
+        )
+        """Says when there is a newer version; ``ui.app`` starts it (ADR-0028)."""
         self.pages = QtWidgets.QStackedWidget(central)
         column.addWidget(self.pages, 1)
         self.setCentralWidget(central)
@@ -1911,12 +1927,26 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # ------------------------------------------------------------------ preferences
     def open_preferences(self) -> None:
-        """The gear in the top bar: edit the user preferences (Selection group)."""
+        """The gear in the top bar: edit the user preferences."""
+        updates = update_prefs(self._prefs)
         dialog = PreferencesDialog(
-            self, anchor_selection_prefs(self._prefs), self._slope_limit_deg()
+            self,
+            anchor_selection_prefs(self._prefs),
+            self._slope_limit_deg(),
+            updates.at_startup,
         )
         if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
             self.set_anchor_selection(dialog.selection())
+            # Read again: an answer from GitHub may have come in while this was open.
+            self._save_updates(
+                msgspec.structs.replace(
+                    update_prefs(self._prefs), at_startup=dialog.check_updates()
+                )
+            )
+
+    def _save_updates(self, updates: UpdatePrefs) -> None:
+        """Remember what the update check knows (ADR-0028)."""
+        self._save_prefs(extensions=dict(with_update_prefs(self._prefs, updates).extensions))
 
     def set_anchor_selection(self, selection: AnchorSelectionPrefs) -> None:
         """Store the anchor selection preferences (saved to the preferences file)."""
@@ -2046,9 +2076,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.viewport.set_info(lines)
 
     def _show_app_menu(self) -> None:
-        """The logo's menu: Report a bug, and the bug report and debug log folders."""
+        """The logo's menu: Report a bug, Check for updates, and the folders of both logs."""
         menu = QtWidgets.QMenu(self)
         menu.addAction("Report a bug…", QtGui.QKeySequence("Ctrl+Shift+B"), self.report_bug)
+        menu.addAction("Check for updates", self.updates.now)
         menu.addSeparator()
         menu.addAction("Open the bug reports folder", lambda: self._open_data_folder(REPORT_FOLDER))
         menu.addAction(

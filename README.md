@@ -92,7 +92,7 @@ Anchors can also blend straight into the next anchor above them. See [ADR-0010](
 
 ## Get started
 
-**Windows.** Download the installer (`Anticline-<version>-setup-win64.exe`) from [Releases](https://github.com/avidavidavidavid/anticline/releases) and run it: per-user, no admin prompt, Start menu, `.anticline` file association, clean uninstall. It isn't code-signed yet, so Windows may say the app is unrecognised (**More info → Run anyway**). A portable zip is there too. The [quick start](docs/quickstart.md) walks through a first print.
+**Windows.** Download the installer (`Anticline-<version>-setup-win64.exe`) from [Releases](https://github.com/avidavidavidavid/anticline/releases) and run it: per-user, no admin prompt, Start menu, `.anticline` file association, clean uninstall. It isn't code-signed yet, so Windows may say the app is unrecognised (**More info → Run anyway**). A portable zip is there too. When it starts, the app asks GitHub at most once a day whether there is a newer version, and tells you; it sends only its own name and version (GitHub sees your IP address, as any website does), downloads nothing, and can be switched off in Preferences. The [quick start](docs/quickstart.md) walks through a first print.
 
 **From source.** Install [uv](https://docs.astral.sh/uv/), which fetches Python 3.13 by itself, then:
 

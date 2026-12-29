@@ -2,10 +2,11 @@
 
 Context:
     Printer, filament and process settings live in the side panel and presets.
-    This dialog holds preferences that aren't slicing settings: so far the anchor
-    selection group (owner, 2026-12-20): whether anchor-face picks on meshes grow
-    across gently turning edges, and how steep they may get. Values are stored in
-    the user's preferences file (``settings.prefs``), never in presets or projects.
+    This dialog holds preferences that aren't slicing settings: the anchor selection
+    group (owner, 2026-12-20): whether anchor-face picks on meshes grow across gently
+    turning edges, and how steep they may get; and the switch of the update check at
+    startup (ADR-0028). Values are stored in the user's preferences file
+    (``settings.prefs``), never in presets or projects.
 """
 
 from __future__ import annotations
@@ -20,13 +21,14 @@ SLOPE_MAX_DEG: Final = 90.0
 
 
 class PreferencesDialog(QtWidgets.QDialog):
-    """Edit the user preferences: a "Selection" group with the anchor-pick options.
+    """Edit the user preferences: anchor picks ("Selection") and the update check.
 
     Args:
         parent: The main window.
         selection: The current anchor selection preferences.
         printer_limit_deg: The selected printer's layer-slope limit, degrees, or
             None if not measured; shown as the default slope limit.
+        check_updates: Whether the app looks for a newer version when it starts.
 
     Context:
         The slope limit spinbox's lowest value (0) reads "Printer limit" and
@@ -39,6 +41,7 @@ class PreferencesDialog(QtWidgets.QDialog):
         parent: QtWidgets.QWidget | None,
         selection: AnchorSelectionPrefs,
         printer_limit_deg: float | None,
+        check_updates: bool = True,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Preferences")
@@ -74,6 +77,21 @@ class PreferencesDialog(QtWidgets.QDialog):
         form.addWidget(QtWidgets.QLabel("Slope limit", group))
         form.addWidget(self.slope_spin)
         layout.addWidget(group)
+        updates = QtWidgets.QGroupBox("Updates", self)
+        column = QtWidgets.QVBoxLayout(updates)
+        self.updates_check = QtWidgets.QCheckBox("Check for updates when Anticline starts", updates)
+        self.updates_check.setChecked(check_updates)
+        column.addWidget(self.updates_check)
+        note = QtWidgets.QLabel(
+            "Asks github.com for the newest version, at most once a day. It sends the app's "
+            "name and version, and nothing about you, your printer or your projects. "
+            "GitHub sees your IP address, as any website does. Nothing is downloaded.",
+            updates,
+        )
+        note.setObjectName("Caption")
+        note.setWordWrap(True)
+        column.addWidget(note)
+        layout.addWidget(updates)
         buttons = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.StandardButton.Ok
             | QtWidgets.QDialogButtonBox.StandardButton.Cancel,
@@ -90,3 +108,7 @@ class PreferencesDialog(QtWidgets.QDialog):
             expand=self.expand_check.isChecked(),
             slope_limit_deg=value if value > 0.0 else None,
         )
+
+    def check_updates(self) -> bool:
+        """Whether to look for a newer version at every start, as edited."""
+        return self.updates_check.isChecked()

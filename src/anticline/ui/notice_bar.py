@@ -27,7 +27,7 @@ class NoticeBar(QtWidgets.QFrame):
         super().__init__(parent)
         self.setObjectName("NoticeBar")
         self.setAccessibleName("Notice")
-        row = QtWidgets.QHBoxLayout(self)
+        self.row = row = QtWidgets.QHBoxLayout(self)
         row.setContentsMargins(14, 6, 8, 6)
         row.setSpacing(10)
         self.label = QtWidgets.QLabel(self)

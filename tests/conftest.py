@@ -8,12 +8,15 @@ Context:
       (Hypothesis's built-in CI profile, which is derandomized, has no database
       and prints repro blobs, raised to 500 examples). Choose one with
       ``HYPOTHESIS_PROFILE``; ``ci`` is the default when ``CI`` is set;
+    - keeps the tests off the network (ADR-0028);
     - exposes paths to the owner's CAD test models in ``3d_models/``.
 """
 
 from __future__ import annotations
 
+import http.client
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -28,6 +31,22 @@ settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "ci" if os.environ.ge
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MODELS_DIR = REPO_ROOT / "3d_models"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _off_the_network() -> Iterator[None]:
+    """Fail any test that would ask a server on the internet; one on this PC is fine."""
+    connect = http.client.HTTPConnection.connect
+
+    def local_only(self: http.client.HTTPConnection) -> None:
+        if self.host not in ("127.0.0.1", "localhost"):
+            pytest.fail(f"a test tried to connect to {self.host}")
+        connect(self)
+
+    with pytest.MonkeyPatch.context() as patch:
+        # HTTPSConnection.connect calls this one first.
+        patch.setattr(http.client.HTTPConnection, "connect", local_only)
+        yield
 
 
 @pytest.fixture(scope="session")

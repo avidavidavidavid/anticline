@@ -975,7 +975,7 @@ The full feature list, with the stage each feature lands in, is in [FEATURES.md]
 - Hash-pinned `uv.lock`; `pip-audit` in pre-commit and before every release.
 - **14-day quarantine:** no package release younger than 14 days, and no pre-releases (`[tool.uv] exclude-newer`). The reusable vetting checklist is §3 of [research/dependency-survey.md](research/dependency-survey.md).
 - **Treat all imported files as untrusted.** CAD parsing runs in a worker process with a timeout; mesh sizes are bounded; the template engine has no `eval`.
-- No network calls without an explicit user action (relevant later for printer upload).
+- No network calls without an explicit user action (relevant later for printer upload). The only exception is the update check at startup ([ADR-0028](adr/0028-check-for-updates.md)).
 - Rules for files and services:
   - **Project and preset files are data.** They can never trigger command execution. Post-processing scripts are never restored from a project file and need explicit user confirmation.
   - **Any local or network API requires authentication plus Origin/Host checks**, and nothing listens by default.

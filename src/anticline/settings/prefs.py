@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import msgspec
 
@@ -186,4 +186,52 @@ def with_anchor_selection(prefs: UserPrefs, selection: AnchorSelectionPrefs) -> 
         ANCHOR_EXPAND_KEY: selection.expand,
         ANCHOR_SLOPE_KEY: limit if limit is not None and 0.0 < limit <= 90.0 else None,
     }
+    return msgspec.structs.replace(prefs, extensions=extensions)
+
+
+UPDATES_KEY: Final = "updates"
+"""``extensions`` key: the update check's switch and what it remembers (ADR-0028)."""
+MAX_UPDATE_VALUE_CHARS: Final = 32
+"""Longest day or version read back; ours are far shorter."""
+
+
+class UpdatePrefs(msgspec.Struct, frozen=True, kw_only=True):
+    """What the update check remembers from one start to the next (ADR-0028).
+
+    Context:
+        Stored in ``UserPrefs.extensions``, so older versions keep it untouched. Days are
+        ISO dates of the user's own calendar, versions are texts such as "0.1.0b5"; both
+        are only compared or parsed (``anticline.updates``), never shown as they are.
+
+    Attributes:
+        at_startup: Ask GitHub for the newest version when the app starts.
+        checked_on: The day GitHub last answered, or "".
+        found: The newest version it named then, or "" if there was none.
+        quiet_on: The day the user pressed "Not today", or "".
+        ignored: The version the user doesn't want to hear about, or "".
+    """
+
+    at_startup: bool = True
+    checked_on: str = ""
+    found: str = ""
+    quiet_on: str = ""
+    ignored: str = ""
+
+
+def update_prefs(prefs: UserPrefs) -> UpdatePrefs:
+    """Read what the update check remembers; anything malformed counts as not there."""
+    stored = prefs.extensions.get(UPDATES_KEY)
+    if not isinstance(stored, dict):
+        return UpdatePrefs()
+    kept: dict[str, Any] = {}
+    for field in msgspec.structs.fields(UpdatePrefs):
+        value = stored.get(field.name)
+        if type(value) is type(field.default) and len(str(value)) <= MAX_UPDATE_VALUE_CHARS:
+            kept[field.name] = value
+    return UpdatePrefs(**kept)
+
+
+def with_update_prefs(prefs: UserPrefs, updates: UpdatePrefs) -> UserPrefs:
+    """Return ``prefs`` with ``updates`` stored in its extensions (others kept)."""
+    extensions = {**prefs.extensions, UPDATES_KEY: msgspec.structs.asdict(updates)}
     return msgspec.structs.replace(prefs, extensions=extensions)
