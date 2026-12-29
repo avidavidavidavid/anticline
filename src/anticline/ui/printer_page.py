@@ -355,10 +355,14 @@ class PrinterPage(QtWidgets.QWidget):
         else:
             self._show_card(CONNECTING_TITLE, address, button="")
             self.view = view = self._make_view(address, self)
-            view.loaded.connect(lambda: self.stack.setCurrentWidget(view))
+            view.loaded.connect(lambda: self._page_loaded(view))
             view.failed.connect(self._page_failed)
             view.left.connect(self._page_left)
-            self.stack.addWidget(view)
+            # WebView2 decides once, as it starts, whether its page can be seen, and a page
+            # that thinks it can't doesn't start its camera (Fluidd). So the view isn't
+            # hidden behind the card: until the page is there, it is one pixel in the corner.
+            view.setGeometry(0, 0, 1, 1)
+            view.show()
             view.load()
 
     def leave(self) -> None:
@@ -372,6 +376,7 @@ class PrinterPage(QtWidgets.QWidget):
         if self.view is not None:
             view, self.view = self.view, None
             view.blockSignals(True)  # its last words are no longer about what is shown
+            view.hide()
             self.stack.setCurrentIndex(0)
             self.stack.removeWidget(view)
             view.deleteLater()
@@ -394,6 +399,12 @@ class PrinterPage(QtWidgets.QWidget):
         self.address_edit.field.selectAll()
 
     # ------------------------------------------------------------------ inside
+    def _page_loaded(self, view: PageView) -> None:
+        """The page is there: it takes the card's place (also after a reload)."""
+        if self.stack.indexOf(view) < 0:
+            self.stack.addWidget(view)
+        self.stack.setCurrentWidget(view)
+
     def _refresh_strip(self) -> None:
         address = self._printer.address
         self.name_label.setText(self._printer.name)
