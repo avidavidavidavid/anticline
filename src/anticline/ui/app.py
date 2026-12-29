@@ -24,6 +24,7 @@ from anticline.core.debuglog import setup_logging
 from anticline.core.paths import local_data_dir, user_data_dir
 from anticline.core.session_dir import sweep_stale_sessions
 from anticline.ui.assets import app_icon
+from anticline.ui.maximized import open_maximized
 from anticline.ui.presets_ui import warn
 from anticline.ui.startup import load_startup
 from anticline.ui.theme import stylesheet
@@ -125,8 +126,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         log.info("removed %d leftover session folder(s)", len(swept))
     startup = load_startup(user_data_dir(), with_models=not args.no_models)
     window = MainWindow(startup, gpu, preload_toolhead=True)
-    window.resize(1440, 900)  # the size it returns to when un-maximized
-    window.showMaximized()  # owner (2026-12-06): it opened small, in a corner
+    open_maximized(window)  # owner (2026-12-06): it opened small, in a corner
     for message in startup.warnings:
         log.warning("%s", message)
     if startup.warnings:
