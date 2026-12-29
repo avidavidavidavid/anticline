@@ -914,6 +914,7 @@ Each stage ends with its exit criteria met, docs updated, a review pass, and sma
 - **Off the bed:** a part that isn't fully on the bed is left out of the slice, with a notice instead of an error.
 - **Plates:** every part is stored in its own plate's bed coordinates, so the slicer and the safety gate didn't change. The app draws the plates around the active one (`model.plate_layout`).
 - **Slices:** each plate keeps its own until that plate, a setting or the printer changes. Slice all runs the plates one after the other; a plate that can't be sliced doesn't stop the others.
+- **Preview** shows the toolpaths of all sliced plates at once; the slider, estimate and print head are about the active one.
 - **Project file:** `schema_version` 3, written only for a project with several plates or a named one. Security review done.
 - **Not built:** arranging parts automatically, different settings or filaments per plate.
 

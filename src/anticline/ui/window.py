@@ -159,7 +159,13 @@ from anticline.ui.theme import TOKENS, Tokens
 from anticline.ui.toolhead import clearance_cone_mesh, head_meshes, load_toolhead_model
 from anticline.ui.topbar import TopBar, svg_icon
 from anticline.ui.update_ui import UpdateChecker, UpdateNotice
-from anticline.ui.viewport import ANCHOR_COLOR, COLOR_MODES, Viewport, layer_stops
+from anticline.ui.viewport import (
+    ANCHOR_COLOR,
+    COLOR_MODES,
+    Viewport,
+    color_range,
+    layer_stops,
+)
 from anticline.ui.widgets import NoWheelComboBox
 
 log = logging.getLogger(__name__)
@@ -313,19 +319,27 @@ def _estimate_safely(
         return None
 
 
-def estimate_lines(estimate: PrintEstimate) -> list[str]:
+def unsafe_points(sliced: PlateSlice | None) -> NDArray[np.float64]:
+    """Where the export gate found a slice's toolpath unsafe, mm (k, 3), bed coordinates."""
+    report = sliced.report if sliced is not None else None
+    bad = [v.position for v in report.violations] if report is not None else []
+    return np.array(bad, dtype=np.float64).reshape(-1, 3)
+
+
+def estimate_lines(estimate: PrintEstimate, plate: str = "") -> list[str]:
     """The estimate box's text (owner wishlist, 2026-12-06): a heading, then the numbers.
 
     Args:
         estimate: From ``post.bambu.estimate_print``; the same numbers the exported
             G-code's header will carry.
+        plate: Which plate it is for, if there are several; the user may have named it.
 
     Returns:
         Lines for ``Viewport.set_estimate``. Plain words ("about"): the viewport font
         has no "approximately" sign.
     """
     return [
-        "Estimate",
+        f"Estimate: {clean_text(plate, MAX_PLATE_NAME_CHARS)}" if plate else "Estimate",
         f"Print time: about {format_duration(estimate.time_s)}",
         f"Filament: {estimate.filament_g:.1f} g ({estimate.filament_mm / 1000.0:.2f} m)",
         f"Volume: {estimate.filament_mm3:,.0f} mm\u00b3",
@@ -550,7 +564,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._page_index = {"Prepare": 0, "Preview": 0}
         self._workspace = "Prepare"
         self._slices: list[PlateSlice] = []  # every plate keeps its own (ADR-0027)
-        self._shown: PlateSlice | None = None  # the one on the canvas
+        self._shown: PlateSlice | None = None  # the active plate's, which Preview is about
+        # What the colours span, with the mode and toolpaths it was worked out for.
+        self._ramp: tuple[str, list[Toolpath], tuple[float, float] | None] = ("feature", [], None)
         self._slicing: tuple[Body, ...] | None = None  # the plate being sliced
         self._slice_queue: list[tuple[Body, ...]] = []  # Slice all: the plates after it
         self._slice_all_problems: list[str] | None = None  # None: not slicing all plates
@@ -986,10 +1002,10 @@ class MainWindow(QtWidgets.QMainWindow):
         if stopped and self._let_go_of_slice():
             log.info("slicing stopped: a plate changed")
         self._slices = [s for s in self._slices if s.bodies in plates]
-        self._show_slice()
         bodies = project.plate.bodies
         self._prune_selection({b.id for b in bodies})
         self._show_plates()
+        self._show_slice()  # after the plates: the toolpaths lie where those are
         self.viewport.set_bodies(
             bodies,
             self._selection_arg(),
@@ -2355,9 +2371,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.color_combo.blockSignals(True)
             self.color_combo.setCurrentIndex(index)
             self.color_combo.blockSignals(False)
-        if self._shown is not None:
-            self.viewport.set_toolpath(self._shown.result.toolpath, mode)
-            self.viewport.show_up_to(self.preview_slider.value())
+        self._show_slice()
         if self._workspace == "Preview":
             self.viewport.set_info(self._preview_card())
 
@@ -2611,32 +2625,59 @@ class MainWindow(QtWidgets.QMainWindow):
         return next((s for s in self._slices if s.bodies == plate.bodies), None)
 
     def _show_slice(self) -> None:
-        """Put the active plate's slice on the canvas, or clear what was there."""
+        """Put the slices of all plates on the canvas, or clear what was there.
+
+        Context:
+            Owner (2026-12-28): Preview shows every sliced plate at once. The slider, the
+            estimate box, the info card and the print head are about the active one; the
+            other plates are shown complete.
+        """
         self.top_bar.output_button.setEnabled(bool(self._slices))
         self._show_left_out()
-        sliced = self._slice_of(self.project.plate)
-        if sliced is self._shown:
+        project = self.project
+        others = {i: self._slice_of(plate) for i, plate in enumerate(project.plates)}
+        sliced = others.pop(project.active)
+        there = {i: s for i, s in others.items() if s is not None}
+        toolpaths = {i: s.result.toolpath for i, s in there.items()}
+        toolpath = sliced.result.toolpath if sliced is not None else None
+        self.viewport.set_toolpath(
+            toolpath,
+            self._color_mode,
+            toolpaths,
+            self._value_range([*([] if toolpath is None else [toolpath]), *toolpaths.values()]),
+        )
+        # Red marks where a toolpath is unsafe (export refuses it, S10).
+        self.viewport.set_violations(
+            unsafe_points(sliced), {i: unsafe_points(s) for i, s in there.items()}
+        )
+        estimate = sliced.estimate if sliced is not None else None
+        plate = project.plate_label(project.active) if len(project.plates) > 1 else ""
+        self.viewport.set_estimate(
+            estimate_lines(estimate, plate) if estimate is not None else None
+        )
+        if sliced is self._shown:  # the slider stays where it was
+            self.viewport.show_up_to(self.preview_slider.value())
             return
         self._shown = sliced
-        if sliced is None:
-            self.viewport.set_toolpath(None)
-            self.viewport.set_estimate(None)
-            self.viewport.set_violations(np.zeros((0, 3)))
-            self.preview_slider.setRange(0, 0)
-            self.preview_slider.set_stops(np.zeros(0, dtype=np.int64))
-            return
-        toolpath, report, estimate = sliced.result.toolpath, sliced.report, sliced.estimate
-        self.viewport.set_toolpath(toolpath, self._color_mode)
-        self.viewport.set_estimate(estimate_lines(estimate) if estimate is not None else None)
-        # Red marks where the toolpath is unsafe (export refuses it, S10).
-        bad = [v.position for v in report.violations] if report is not None else []
-        self.viewport.set_violations(np.array(bad, dtype=np.float64).reshape(-1, 3))
         count = self.viewport.toolpath_segment_count
         self.preview_slider.blockSignals(True)
         self.preview_slider.setRange(0, count)
         self.preview_slider.setValue(count)
         self.preview_slider.blockSignals(False)
-        self.preview_slider.set_stops(layer_stops(toolpath))
+        self.preview_slider.set_stops(
+            layer_stops(toolpath) if toolpath is not None else np.zeros(0, dtype=np.int64)
+        )
+
+    def _value_range(self, toolpaths: list[Toolpath]) -> tuple[float, float] | None:
+        """What the colours span over all plates shown; worked out again only if needed."""
+        mode, known, span = self._ramp
+        same = len(known) == len(toolpaths) and all(
+            a is b for a, b in zip(known, toolpaths, strict=True)
+        )
+        if mode != self._color_mode or not same:
+            span = color_range(toolpaths, self._color_mode)
+            self._ramp = (self._color_mode, toolpaths, span)
+        return span
 
     def _show_left_out(self) -> None:
         """Say in the notice strip which parts the slices leave out, on every plate.
@@ -2872,20 +2913,19 @@ class MainWindow(QtWidgets.QMainWindow):
         if summary is None:
             return []
         lines = summary_lines(summary)
+        span = self._ramp[2]
+        if span is None:
+            return lines
+        # The span covers all plates shown. This plate's own line is left out if it would
+        # only say the same again.
+        low, high = span
         if self._color_mode == "height":
-            return [
-                f"Colours: bead height, purple {summary.height_min_mm:.3f} to yellow "
-                f"{summary.height_max_mm:.3f} mm",
-                *lines[1:],
-            ]
-        if self._color_mode == "flow":
-            return [
-                f"Colours: flow, purple {summary.flow_min_mm3_s:.1f} to yellow "
-                f"{summary.flow_max_mm3_s:.1f} mm3/s",
-                lines[0],
-                lines[2],
-            ]
-        return lines
+            colours = f"Colours: bead height, purple {low:.3f} to yellow {high:.3f} mm"
+            own, others = (summary.height_min_mm, summary.height_max_mm), lines[1:]
+        else:
+            colours = f"Colours: flow, purple {low:.1f} to yellow {high:.1f} mm3/s"
+            own, others = (summary.flow_min_mm3_s, summary.flow_max_mm3_s), [lines[0], lines[2]]
+        return [colours, *(others if own == span else lines)]
 
     def _safety_lines(self) -> list[str]:
         """The card's safety line(s): collisions and slopes found after slicing (S10)."""

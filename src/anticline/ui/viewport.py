@@ -24,6 +24,7 @@ import os
 import time
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Final
 
 import numpy as np
@@ -221,8 +222,48 @@ def ramp_colors(values: NDArray[np.float64], low: float, high: float) -> NDArray
     return colors
 
 
+def color_range(toolpaths: Iterable[Toolpath], color_by: str) -> tuple[float, float] | None:
+    """The values between which the colour ramp runs, over all of ``toolpaths``.
+
+    Context:
+        Preview shows every sliced plate at once, so a colour has to mean the same bead
+        height (or flow) on all of them.
+
+    Args:
+        toolpaths: The toolpaths that are shown together.
+        color_by: One of ``COLOR_MODES``.
+
+    Returns:
+        The lowest and highest bead height (mm) or flow (mm3/s); None when colouring by
+        feature, or if nothing extrudes.
+
+    Raises:
+        ValueError: For an unknown ``color_by``.
+    """
+    if color_by not in COLOR_MODES:
+        raise ValueError(f"unknown colour mode {color_by!r}")
+    if color_by == "feature":
+        return None
+    ends = []
+    for toolpath in toolpaths:
+        if segment_count(toolpath) == 0:
+            continue
+        values = move_heights(toolpath) if color_by == "height" else move_flows(toolpath)
+        ends += [values.start, values.end]
+    if not ends:
+        return None
+    return min(float(e.min()) for e in ends), max(float(e.max()) for e in ends)
+
+
+def segment_count(toolpath: Toolpath) -> int:
+    """Number of segments ``toolpath_segments`` draws: the moves that extrude."""
+    return int(np.count_nonzero(toolpath.extruding)) if len(toolpath) >= 2 else 0
+
+
 def toolpath_segments(
-    toolpath: Toolpath, color_by: str = "feature"
+    toolpath: Toolpath,
+    color_by: str = "feature",
+    value_range: tuple[float, float] | None = None,
 ) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
     """The extrusion moves of ``toolpath`` as line segments for the GPU.
 
@@ -233,12 +274,14 @@ def toolpath_segments(
         the print "up to" a point in the sequence (ADR-0005: scrub by sequence).
 
         S17 adds colour modes: ``"height"`` (bead height) and ``"flow"`` (mm3/s),
-        coloured per endpoint on the viridis ramp over the toolpath's own range, so
-        a thickness change along a line shows as a gradient along it.
+        coloured per endpoint on the viridis ramp, so a thickness change along a line
+        shows as a gradient along it.
 
     Args:
         toolpath: The planned moves.
         color_by: One of ``COLOR_MODES``.
+        value_range: The values at the ends of the ramp (``color_range``); None takes
+            the toolpath's own.
 
     Returns:
         ``(positions, colors)``: float32 (2k, 3) segment endpoints in mm (pairs:
@@ -262,8 +305,7 @@ def toolpath_segments(
         per_move = palette[toolpath.feature[moves + 1]]
         return positions, np.repeat(per_move, 2, axis=0)
     values = move_heights(toolpath) if color_by == "height" else move_flows(toolpath)
-    both = np.concatenate([values.start, values.end])
-    low, high = (float(both.min()), float(both.max())) if len(both) else (0.0, 0.0)
+    low, high = value_range or color_range([toolpath], color_by) or (0.0, 0.0)
     colors = np.empty((2 * len(moves), 4), dtype=np.float32)
     colors[0::2] = ramp_colors(values.start, low, high)
     colors[1::2] = ramp_colors(values.end, low, high)
@@ -418,7 +460,9 @@ def _bead_object(
             indices=faces,
             colors=colors,
         ),
-        gfx.MeshPhongMaterial(color_mode="vertex", flat_shading=True, side="both", shininess=10),
+        gfx.MeshPhongMaterial(
+            color_mode="vertex", flat_shading=True, side="both", shininess=10, pick_write=True
+        ),
     )
 
 
@@ -902,6 +946,97 @@ def build_view_cube(tokens: Tokens = TOKENS) -> tuple[Any, Any]:
     return scene, camera
 
 
+@dataclass(frozen=True, slots=True)
+class ToolpathStyle:
+    """How a toolpath is drawn; another style needs new geometry.
+
+    Attributes:
+        color_by: One of ``COLOR_MODES``.
+        value_range: The ends of the colour ramp (``color_range``), or None.
+        solid: True for beads as 3D strips, False for flat lines, which need about a
+            fifth of the graphics memory.
+    """
+
+    color_by: str = "feature"
+    value_range: tuple[float, float] | None = None
+    solid: bool = True
+
+
+class ToolpathDrawing:
+    """One plate's toolpath, uploaded once and then only cut short or moved.
+
+    Context:
+        The geometry is in the plate's own bed coordinates; ``group`` puts it at the
+        plate's place in the scene (ADR-0027). Making another plate active therefore
+        moves the drawings that exist instead of building them again.
+
+    Args:
+        toolpath: The planned moves.
+        style: Colours, and strips or lines.
+    """
+
+    def __init__(self, toolpath: Toolpath, style: ToolpathStyle) -> None:
+        self.toolpath = toolpath
+        self.style = style
+        self.group: Any = gfx.Group()
+        # Every segment's endpoints in print order, for the print head's position.
+        self.positions, colors = toolpath_segments(toolpath, style.color_by, style.value_range)
+        self.segment_count = len(self.positions) // 2
+        self._mesh: Any = None  # bead strips (bead_mesh)
+        self._caps: Any = None  # rounded run ends (bead_caps)
+        self._cap_keys: NDArray[np.int64] = np.zeros(0, dtype=np.int64)
+        # Flat lines, one per bead width (width_groups), each with the global
+        # print-order indices of its segments.
+        self._lines: list[tuple[Any, NDArray[np.int64]]] = []
+        if self.segment_count == 0:
+            return
+        if style.solid:
+            # Owner (2026-12-06): beads as 3D strips at their width and height.
+            widths, heights = segment_sizes(toolpath)
+            continues = segment_continues(toolpath)
+            self._mesh = _bead_object(
+                *bead_mesh(self.positions, colors, widths, heights, continues=continues)
+            )
+            self.group.add(self._mesh)
+            cap_vertices, cap_colors, cap_faces, self._cap_keys = bead_caps(
+                self.positions, colors, widths, heights, continues
+            )
+            if len(cap_faces):
+                self._caps = _bead_object(cap_vertices, cap_colors, cap_faces)
+                self.group.add(self._caps)
+            return
+        # Too big for strips: flat lines at the true bead width, in mm (world space).
+        for width, indices in width_groups(segment_widths(toolpath)):
+            rows = np.stack([2 * indices, 2 * indices + 1], axis=1).reshape(-1)
+            line = gfx.Line(
+                gfx.Geometry(positions=self.positions[rows], colors=colors[rows]),
+                gfx.LineSegmentMaterial(
+                    thickness=width, thickness_space="world", color_mode="vertex", pick_write=True
+                ),
+            )
+            self.group.add(line)
+            self._lines.append((line, indices))
+
+    def put(self, name: str, left: float, front: float) -> None:
+        """Place it at a plate's front-left corner; a click on it finds ``name``."""
+        self.group.local.position = (left, front, 0.0)
+        for part in self.group.children:
+            part.name = name
+
+    def show_up_to(self, segments: int) -> int:
+        """Draw only the first ``segments`` segments; returns the number after clamping."""
+        count = max(0, min(segments, self.segment_count))
+        if self._mesh is not None:
+            self._mesh.geometry.indices.draw_range = (0, 6 * count)
+        if self._caps is not None:
+            caps = int(np.searchsorted(self._cap_keys, count, side="left"))
+            self._caps.geometry.indices.draw_range = (0, 3 * CAP_SEGMENTS * caps)
+        for line, indices in self._lines:
+            shown = int(np.searchsorted(indices, count))  # this width's segments before count
+            line.geometry.positions.draw_range = (0, 2 * shown)
+        return count
+
+
 class Viewport:
     """Owns the canvas widget, renderer, scenes and the fps readout.
 
@@ -936,14 +1071,10 @@ class Viewport:
         self._objects: Any = gfx.Group()
         self._toolpath_group: Any = gfx.Group()
         self._toolpath_group.visible = False
-        # Preview lines (one per bead width, see width_groups), each with the global
-        # print-order indices of its segments, and every segment's endpoints in order
-        # (for the segment count and the toolhead position).
-        self._toolpath_lines: list[tuple[Any, NDArray[np.int64]]] = []
-        self._toolpath_mesh: Any = None  # bead strips (bead_mesh), up to the size limit
-        self._toolpath_caps: Any = None  # rounded run ends (bead_caps)
-        self._cap_keys: NDArray[np.int64] = np.zeros(0, dtype=np.int64)
-        self._toolpath_positions: NDArray[np.float32] | None = None
+        # The active plate's toolpath, which "Show up to" cuts short and the print head
+        # follows, and the complete ones of the other plates by plate index.
+        self._drawing: ToolpathDrawing | None = None
+        self._other_drawings: dict[int, ToolpathDrawing] = {}
         self._violation_points: Any = None
         # The print head and its clearance cone (S6): a group whose origin is the
         # nozzle tip, moved to the "Show up to" point in Preview.
@@ -1444,100 +1575,104 @@ class Viewport:
             self.on_transformed(body_id, matrix)
 
     # ------------------------------------------------------------------ preview (S8-lite)
-    def set_toolpath(self, toolpath: Toolpath | None, color_by: str = "feature") -> None:
-        """Show ``toolpath`` as coloured lines in preview mode, or drop it (None).
-
-        ``color_by`` picks the colouring (``COLOR_MODES``).
+    def set_toolpath(
+        self,
+        toolpath: Toolpath | None,
+        color_by: str = "feature",
+        others: Mapping[int, Toolpath] | None = None,
+        value_range: tuple[float, float] | None = None,
+    ) -> None:
+        """Show the active plate's toolpath in Preview, and those of the other plates.
 
         Context:
-            The geometry is uploaded once; ``show_up_to`` then only changes how much
-            of it is drawn (a draw range), so scrubbing is instant (PLAN §4.4).
+            Owner (2026-12-28): Preview shows every plate that is sliced, not only the
+            active one. The geometry is uploaded once: a toolpath that was already shown
+            the same way, on whichever plate, is only moved, and ``show_up_to`` only
+            changes how much of it is drawn (PLAN §4.4). Everything is shown complete
+            until ``show_up_to`` is called.
+
+        Args:
+            toolpath: The active plate's planned moves, or None if it isn't sliced.
+            color_by: The colouring (``COLOR_MODES``), for all plates.
+            others: The other sliced plates' toolpaths by plate index (``set_plates``).
+            value_range: The ends of the colour ramp (``color_range``), for all plates;
+                None gives each toolpath its own.
         """
-        for line, _indices in self._toolpath_lines:
-            self._toolpath_group.remove(line)
-        self._toolpath_lines = []
-        for mesh in (self._toolpath_mesh, self._toolpath_caps):
-            if mesh is not None:
-                self._toolpath_group.remove(mesh)
-        self._toolpath_mesh = self._toolpath_caps = None
-        self._cap_keys = np.zeros(0, dtype=np.int64)
-        self._toolpath_positions = None
-        if toolpath is None:
-            self._update_toolhead_visibility()
-            return
-        positions, colors = toolpath_segments(toolpath, color_by)
-        if len(positions) == 0:
-            self._update_toolhead_visibility()
-            return
-        self._toolpath_positions = positions
-        if len(positions) // 2 <= BEAD_MESH_MAX_SEGMENTS:
-            # Owner (2026-12-06): beads as 3D strips at their width and height.
-            widths, heights = segment_sizes(toolpath)
-            continues = segment_continues(toolpath)
-            vertices, vertex_colors, faces = bead_mesh(
-                positions, colors, widths, heights, continues=continues
+        active = self._plates[1]
+        wanted = {} if toolpath is None else {active: toolpath}
+        wanted |= {i: path for i, path in (others or {}).items() if i != active}
+        # 3D strips while there is room, the active plate first; lines for the rest.
+        styles: dict[int, ToolpathStyle] = {}
+        room = BEAD_MESH_MAX_SEGMENTS
+        for index, path in wanted.items():
+            count = segment_count(path)
+            styles[index] = ToolpathStyle(color_by, value_range, solid=count <= room)
+            room -= count if count <= room else 0
+        spare = list(self._other_drawings.values())
+        if self._drawing is not None:
+            spare.append(self._drawing)
+        kept: dict[int, ToolpathDrawing] = {}
+        for index, path in wanted.items():
+            match = next(
+                (d for d in spare if d.toolpath is path and d.style == styles[index]), None
             )
-            self._toolpath_mesh = _bead_object(vertices, vertex_colors, faces)
-            self._toolpath_group.add(self._toolpath_mesh)
-            cap_vertices, cap_colors, cap_faces, self._cap_keys = bead_caps(
-                positions, colors, widths, heights, continues
-            )
-            if len(cap_faces):
-                self._toolpath_caps = _bead_object(cap_vertices, cap_colors, cap_faces)
-                self._toolpath_group.add(self._toolpath_caps)
-            self._place_toolhead(self.toolpath_segment_count)
-            self._update_toolhead_visibility()
-            return
-        # Too big for a mesh: flat lines at the true bead width, in mm (world
-        # space), one line object per width.
-        for width, indices in width_groups(segment_widths(toolpath)):
-            rows = np.stack([2 * indices, 2 * indices + 1], axis=1).reshape(-1)
-            line = gfx.Line(
-                gfx.Geometry(positions=positions[rows], colors=colors[rows]),
-                gfx.LineSegmentMaterial(
-                    thickness=width, thickness_space="world", color_mode="vertex"
-                ),
-            )
-            self._toolpath_group.add(line)
-            self._toolpath_lines.append((line, indices))
+            if match is not None:
+                spare.remove(match)
+                kept[index] = match
+        while spare:  # before building new ones, to free the graphics memory
+            self._toolpath_group.remove(spare.pop().group)
+        self._drawing, self._other_drawings = None, {}
+        for index, path in wanted.items():
+            new = kept.get(index)
+            if new is None:
+                new = ToolpathDrawing(path, styles[index])
+                self._toolpath_group.add(new.group)
+            # A click on another plate's toolpath activates it, like one on its bed.
+            name = "" if index == active else f"{PLATE_PREFIX}{index}"
+            new.put(name, *self._layout.offset(index, active))
+            new.show_up_to(new.segment_count)
+            if index == active:
+                self._drawing = new
+            else:
+                self._other_drawings[index] = new
         self._place_toolhead(self.toolpath_segment_count)
         self._update_toolhead_visibility()
 
     @property
     def toolpath_segment_count(self) -> int:
-        """Number of extrusion segments loaded (0 when there is no toolpath)."""
-        if self._toolpath_positions is None:
-            return 0
-        return len(self._toolpath_positions) // 2
+        """Number of extrusion segments on the active plate (0 without a toolpath)."""
+        return 0 if self._drawing is None else self._drawing.segment_count
 
     def show_up_to(self, segments: int) -> None:
-        """Draw only the first ``segments`` extrusion segments (clamped to the total)."""
-        if self._toolpath_positions is None:
-            return
-        count = max(0, min(segments, self.toolpath_segment_count))
-        if self._toolpath_mesh is not None:
-            self._toolpath_mesh.geometry.indices.draw_range = (0, 6 * count)
-        if self._toolpath_caps is not None:
-            caps = int(np.searchsorted(self._cap_keys, count, side="left"))
-            self._toolpath_caps.geometry.indices.draw_range = (0, 3 * CAP_SEGMENTS * caps)
-        for line, indices in self._toolpath_lines:
-            shown = int(np.searchsorted(indices, count))  # this width's segments before count
-            line.geometry.positions.draw_range = (0, 2 * shown)
-        self._place_toolhead(count)
+        """Draw only the active plate's first ``segments`` extrusion segments (clamped)."""
+        if self._drawing is not None:
+            self._place_toolhead(self._drawing.show_up_to(segments))
 
-    def set_violations(self, points: NDArray[np.float64]) -> None:
-        """Mark unsafe spots (S10) as red dots in Preview; an empty array clears them.
+    def set_violations(
+        self,
+        points: NDArray[np.float64],
+        others: Mapping[int, NDArray[np.float64]] | None = None,
+    ) -> None:
+        """Mark unsafe spots (S10) as red dots in Preview; empty arrays clear them.
 
         Args:
-            points: Positions of unsafe vertices, mm (k, 3).
+            points: Positions of unsafe vertices on the active plate, mm (k, 3).
+            others: The same for the other plates by plate index, each in its own bed
+                coordinates.
         """
         if self._violation_points is not None:
             self._toolpath_group.remove(self._violation_points)
             self._violation_points = None
-        if len(points) == 0:
+        placed = [np.asarray(points, dtype=np.float64).reshape(-1, 3)]
+        for index, there in (others or {}).items():
+            left, front = self._layout.offset(index, self._plates[1])
+            dots = np.asarray(there, dtype=np.float64).reshape(-1, 3)
+            placed.append(dots + np.array([left, front, 0.0]))
+        dots = np.concatenate(placed)
+        if len(dots) == 0:
             return
         self._violation_points = gfx.Points(
-            gfx.Geometry(positions=np.asarray(points, dtype=np.float32)),
+            gfx.Geometry(positions=dots.astype(np.float32)),
             gfx.PointsMaterial(color=VIOLATION_COLOR, size=VIOLATION_SIZE_PX),
         )
         self._toolpath_group.add(self._violation_points)
@@ -1654,14 +1789,14 @@ class Viewport:
 
     def _update_toolhead_visibility(self) -> None:
         self._toolhead_group.visible = (
-            self._toolhead_enabled and self._preview_on and self._toolpath_positions is not None
+            self._toolhead_enabled and self._preview_on and self.toolpath_segment_count > 0
         )
 
     def _place_toolhead(self, count: int) -> None:
         """Put the nozzle tip at the end of the last drawn segment (or the first start)."""
-        positions = self._toolpath_positions
-        if positions is None or len(positions) == 0:
+        if self._drawing is None or self._drawing.segment_count == 0:
             return
+        positions = self._drawing.positions
         tip = positions[2 * count - 1] if count > 0 else positions[0]
         self._toolhead_group.local.position = (float(tip[0]), float(tip[1]), float(tip[2]))
 

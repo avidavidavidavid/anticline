@@ -268,7 +268,7 @@ class _FakeViewport:
     toolpath: Any = None
     shown_up_to = -1
 
-    def set_toolpath(self, toolpath: Any, color_by: str = "feature") -> None:
+    def set_toolpath(self, toolpath: Any, color_by: str = "feature", *_args: Any) -> None:
         self.toolpath = toolpath
         self.color_by = color_by
 
@@ -286,7 +286,7 @@ class _FakeViewport:
 
     violations: Any = None
 
-    def set_violations(self, points: Any) -> None:
+    def set_violations(self, points: Any, *_args: Any) -> None:
         self.violations = points
 
     # S6: the print-head graphic.

@@ -42,6 +42,9 @@ class _FakeViewport:
     def set_bodies(self, bodies: Any, selected: Any = None, *_args: Any) -> None:
         self.bodies, self.selected = tuple(bodies), selected
 
+    def set_estimate(self, *_args: Any) -> None:
+        pass
+
     def set_estimate_top(self, top_px: float) -> None:
         self.estimate_top = top_px
 
