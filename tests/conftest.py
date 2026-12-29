@@ -25,7 +25,8 @@ from hypothesis import settings
 # Must be set before any QApplication exists (pytest-qt creates it lazily).
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
-settings.register_profile("dev", max_examples=50)
+# No time limit per example: a busy PC made correct tests fail (2026-12-29); "ci" has none either.
+settings.register_profile("dev", max_examples=50, deadline=None)
 settings.register_profile("ci", settings.get_profile("ci"), max_examples=500)
 settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "ci" if os.environ.get("CI") else "dev"))
 
