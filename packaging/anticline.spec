@@ -14,9 +14,11 @@
 # PyInstaller has no hook for it, so its plug-in is named here; the check below stops the
 # build if it is missing, or if a browser engine or another part of Addons came along.
 #
-# OpenSSL must be the one Python was built with (the update check needs it). A Qt plug-in
-# asks for the same file names, and PyInstaller then takes the first copy on the PATH:
-# Git's, with which the app doesn't even start (2026-12-29).
+# OpenSSL must be the one Python was built with (the update check needs it). Qt's OpenSSL
+# plug-in, which nothing here uses, asks for libcrypto-3-x64.dll and libssl-3-x64.dll, and
+# PyInstaller takes the first copy on the PATH. uv's Python has files with the same names,
+# so its app got Git's copies and didn't even start (2026-12-29). Python.org's builds, as
+# on GitHub's machines, call theirs libcrypto-3.dll. So the plug-in and its copies go.
 import os
 import sys
 
@@ -50,12 +52,20 @@ a = Analysis(  # noqa: F821
     noarchive=False,
 )
 own_dlls = os.path.join(sys.base_prefix, "DLLs")
-for i, (name, _source, kind) in enumerate(a.binaries):
-    if os.path.basename(name).lower().startswith(("libcrypto-", "libssl-")):
-        own = os.path.join(own_dlls, os.path.basename(name))
-        if not os.path.isfile(own):
-            raise SystemExit(f"Python has no {name} of its own")
-        a.binaries[i] = (os.path.basename(name), own, kind)
+binaries = []
+for name, source, kind in a.binaries:
+    file = os.path.basename(name)
+    if file.lower() == "qopensslbackend.dll":
+        continue
+    if file.lower().startswith(("libcrypto-", "libssl-")):
+        name, source = file, os.path.join(own_dlls, file)
+        if not os.path.isfile(source):
+            continue  # Python has no such file, so only the plug-in wanted it
+    binaries.append((name, source, kind))
+a.binaries = binaries
+for part in ("libcrypto-", "libssl-"):
+    if not any(name.lower().startswith(part) for name, _source, _kind in a.binaries):
+        raise SystemExit(f"Python's own {part}*.dll is missing: the app wouldn't start")
 # Nothing from other programs on the PATH, whatever its name.
 own_places = tuple(
     os.path.normcase(os.path.abspath(place)) + os.sep
