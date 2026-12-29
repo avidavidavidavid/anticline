@@ -29,6 +29,7 @@ from anticline.ui.presets_ui import warn
 from anticline.ui.startup import load_startup
 from anticline.ui.theme import stylesheet
 from anticline.ui.viewport import select_gpu
+from anticline.ui.web_view import clean_web_data
 from anticline.ui.window import MainWindow
 
 log = logging.getLogger(__name__)
@@ -124,6 +125,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     swept = sweep_stale_sessions()  # temp folders left by runs that crashed (SEC-020)
     if swept:
         log.info("removed %d leftover session folder(s)", len(swept))
+    clean_web_data()  # what the printers' pages saved, if the user had it deleted (ADR-0029)
     startup = load_startup(user_data_dir(), with_models=not args.no_models)
     window = MainWindow(startup, gpu, preload_toolhead=True)
     open_maximized(window)  # owner (2026-12-06): it opened small, in a corner

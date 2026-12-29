@@ -1,4 +1,4 @@
-"""Nothing but ``anticline.updates`` may use the network (ADR-0028).
+"""Only ``anticline.updates`` (ADR-0028) and ``ui.web_view`` (ADR-0029) use the network.
 
 Context:
     The update check is the app's only exception to "no network access without an explicit
@@ -40,6 +40,8 @@ NETWORK_ROOTS = frozenset(
         "QtWebEngineCore",
         "QtWebEngineWidgets",
         "QtWebChannel",
+        "QtWebView",
+        "QtWebViewQuick",
     }
 )
 ALLOWED = {
@@ -49,6 +51,9 @@ ALLOWED = {
     ("issue_report/redact.py", "urllib.parse"),
     # The PC's own name, to redact it from bug reports.
     ("issue_report/redact.py", "socket"),
+    ("settings/printer_address.py", "urllib.parse"),
+    # The Printers tab, for the address the user typed (ADR-0029).
+    ("ui/web_view.py", "PySide6.QtWebView"),
 }
 THE_CLIENT = "updates.py"
 
@@ -116,8 +121,10 @@ def test_the_allowed_socket_use_is_only_the_computers_name() -> None:
 
 
 def test_the_allowed_urllib_use_is_only_parse_helpers() -> None:
-    for name in ("issue.py", "opener.py", "redact.py"):
-        tree = ast.parse((PACKAGE_DIR / "issue_report" / name).read_text(encoding="utf-8"))
+    files = [PACKAGE_DIR / "issue_report" / n for n in ("issue.py", "opener.py", "redact.py")]
+    files.append(PACKAGE_DIR / "settings" / "printer_address.py")
+    for path in files:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if (
                 isinstance(node, ast.ImportFrom)

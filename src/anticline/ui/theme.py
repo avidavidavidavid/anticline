@@ -88,6 +88,13 @@ QToolButton#NoticeAction:hover {{ background: {t.surface_hover}; }}
 QToolButton#NoticeClose {{ background: transparent; border: 0; border-radius: 4px;
     color: {t.text_muted}; font-size: 16px; min-width: 22px; min-height: 22px; }}
 QToolButton#NoticeClose:hover {{ background: {t.surface_hover}; color: {t.text}; }}
+QFrame#PrinterStrip {{ background: {t.surface}; border: 0;
+    border-bottom: 1px solid {t.divider}; }}
+QFrame#PrinterCard {{ background: {t.surface}; border: 1px solid {t.border};
+    border-radius: {t.panel_radius}px; }}
+QFrame#PrinterCard QLineEdit {{ background: {t.bg}; }}
+QPushButton#CardButton {{ background: {t.accent}; color: {t.accent_text}; border: 0;
+    border-radius: {t.radius}px; padding: 0 16px; min-height: 30px; font-weight: 600; }}
 QLabel#AppName {{ font-weight: 600; font-size: 14px; }}
 QToolButton#CompactTabs {{ background: transparent; border: 0; border-bottom: 2px solid {t.accent};
     color: {t.text}; font-weight: 600; padding: 0 26px 0 14px; min-height: 42px; }}

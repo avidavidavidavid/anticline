@@ -9,7 +9,7 @@ Context:
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 
 from PySide6 import QtCore, QtWidgets
 
@@ -112,6 +112,10 @@ class SettingsDialog(QtWidgets.QDialog):
         title: Dialog title, e.g. "Filament settings: Generic PLA".
         session: The settings being edited (shared with the panel).
         scopes: Which settings to list.
+        above: A widget to put above the settings, for something that belongs to the
+            printer but not to its preset (its web address).
+        finish: Asked when the user presses Close; False keeps the dialog open, because
+            something in ``above`` is wrong. Esc always closes.
 
     Signals:
         save_clicked(): "Save as preset..." was pressed.
@@ -125,11 +129,16 @@ class SettingsDialog(QtWidgets.QDialog):
         title: str,
         session: SettingsSession,
         scopes: Iterable[Scope],
+        above: QtWidgets.QWidget | None = None,
+        finish: Callable[[], bool] | None = None,
     ) -> None:
         super().__init__(parent)
+        self._finish = finish
         self.setWindowTitle(title)
         self.setMinimumWidth(460)
         column = QtWidgets.QVBoxLayout(self)
+        if above is not None:
+            column.addWidget(above)
         scroll = QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
@@ -141,7 +150,14 @@ class SettingsDialog(QtWidgets.QDialog):
             "Save as preset…", QtWidgets.QDialogButtonBox.ButtonRole.ActionRole
         )
         save.clicked.connect(self.save_clicked.emit)
-        close = buttons.addButton(QtWidgets.QDialogButtonBox.StandardButton.Close)
-        close.clicked.connect(self.accept)
+        self.close_button = buttons.addButton(QtWidgets.QDialogButtonBox.StandardButton.Close)
+        self.close_button.clicked.connect(self.accept)
+        for button in (save, self.close_button):
+            button.setAutoDefault(False)  # Enter finishes a field; it doesn't press a button
         column.addWidget(buttons)
         self.resize(500, 560)
+
+    def accept(self) -> None:
+        """Close, unless something above the settings still has to be corrected."""
+        if self._finish is None or self._finish():
+            super().accept()
