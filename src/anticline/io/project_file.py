@@ -36,9 +36,13 @@ import msgspec
 
 from anticline.core.jsonfile import JsonFileError, decode_json, encode_pretty
 from anticline.io.importer import clean_text
+from anticline.model.project import MAX_PLATES
 
-PROJECT_SCHEMA_VERSION: Final = 2
-"""2 (2026-12-19, ADR-0021): bodies may be generated surfaces instead of coming from a source."""
+PROJECT_SCHEMA_VERSION: Final = 3
+"""Newest version read. 3 (2026-12-28, ADR-0027): several plates."""
+ONE_PLATE_SCHEMA_VERSION: Final = 2
+"""Written while a project has one unnamed plate, so versions up to 0.1.0b5 can open it.
+2 (2026-12-19, ADR-0021): bodies may be generated surfaces instead of coming from a source."""
 PROJECT_SUFFIX: Final = ".anticline"
 MAX_PROJECT_BYTES: Final = 2 << 30
 """Largest project file opened (2 GiB)."""
@@ -122,6 +126,16 @@ class BodyDoc(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=T
     """A modifier's wall count inside it (S19); None keeps the plate's."""
     generated: GeneratedDoc | None = None
     """A generated surface's shape (ADR-0021, schema 2); exactly one of this and ``source``."""
+    plate: int | msgspec.UnsetType = msgspec.UNSET
+    """Index in ``ProjectDoc.plates`` of the plate it is on (schema 3; left out before)."""
+
+
+class PlateDoc(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """One build plate (ADR-0027, schema 3)."""
+
+    plate_type: str
+    name: str = ""
+    """What the user called it (display only); empty shows its number."""
 
 
 class SourceDoc(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -148,7 +162,12 @@ class ProjectDoc(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_field
 
     schema_version: int
     machine_id: str
-    plate_type: str
+    plate_type: str | msgspec.UnsetType = msgspec.UNSET
+    """The only plate's type, up to schema 2; ``plates`` replaces it."""
+    plates: tuple[PlateDoc, ...] | msgspec.UnsetType = msgspec.UNSET
+    """The build plates in order (schema 3; left out before)."""
+    active_plate: int | msgspec.UnsetType = msgspec.UNSET
+    """Index of the plate that was active when it was saved (schema 3; left out before)."""
     bodies: tuple[BodyDoc, ...]
     sources: tuple[SourceDoc, ...]
     settings: SettingsDoc = msgspec.field(default_factory=SettingsDoc)
@@ -376,6 +395,51 @@ def _read_archive(archive: zipfile.ZipFile, folder: Path, extracted: dict[str, P
     return doc
 
 
+def _validate_plates(doc: ProjectDoc) -> None:
+    """Check the plates and each body's plate number against the schema version.
+
+    Context:
+        Up to schema 2 a project has one plate, given by ``plate_type``; from 3 on
+        ``plates`` lists them (ADR-0027). A file must use the fields of its own version
+        only, so it can't say two different things.
+    """
+    if doc.schema_version < 3:
+        if not isinstance(doc.plate_type, str):
+            raise ProjectFileError("project.json has no plate type")
+        if (
+            doc.plates is not msgspec.UNSET
+            or doc.active_plate is not msgspec.UNSET
+            or any(body.plate is not msgspec.UNSET for body in doc.bodies)
+        ):
+            raise ProjectFileError("project.json: several plates need schema 3")
+        types = [doc.plate_type]
+    else:
+        if doc.plate_type is not msgspec.UNSET:
+            raise ProjectFileError("project.json has both plates and a single plate type")
+        if not isinstance(doc.plates, tuple) or not isinstance(doc.active_plate, int):
+            raise ProjectFileError("project.json doesn't list its plates")
+        count = len(doc.plates)
+        if not 1 <= count <= MAX_PLATES:
+            raise ProjectFileError(f"a project has 1 to {MAX_PLATES} plates, not {count}")
+        if not 0 <= doc.active_plate < count:
+            raise ProjectFileError("project.json has a malformed active plate")
+        for body in doc.bodies:
+            if not isinstance(body.plate, int) or not 0 <= body.plate < count:
+                raise ProjectFileError(
+                    f"body {clean_text(body.id, 40)!r} is on a plate that doesn't exist"
+                )
+        types = [plate.plate_type for plate in doc.plates]
+    if not all(_ID.match(name) for name in types):
+        raise ProjectFileError("project.json has a malformed plate type")
+
+
+def plates_of(doc: ProjectDoc) -> tuple[PlateDoc, ...]:
+    """The plates of a validated document, whichever version it was written as."""
+    if isinstance(doc.plates, tuple):
+        return doc.plates
+    return (PlateDoc(plate_type=doc.plate_type if isinstance(doc.plate_type, str) else ""),)
+
+
 def _validate(doc: ProjectDoc) -> None:
     if doc.schema_version > PROJECT_SCHEMA_VERSION:
         raise ProjectFileError("this project was saved by a newer Anticline; update to open it")
@@ -383,8 +447,9 @@ def _validate(doc: ProjectDoc) -> None:
         raise ProjectFileError(f"invalid schema_version {doc.schema_version}")
     if len(doc.sources) > MAX_SOURCES or len(doc.bodies) > MAX_BODIES:
         raise ProjectFileError("the project has too many sources or bodies")
-    if not _ID.match(doc.machine_id) or not _ID.match(doc.plate_type):
-        raise ProjectFileError("project.json has a malformed machine id or plate type")
+    if not _ID.match(doc.machine_id):
+        raise ProjectFileError("project.json has a malformed machine id")
+    _validate_plates(doc)
     ids = [s.id for s in doc.sources]
     if len(set(ids)) != len(ids) or len({s.member for s in doc.sources}) != len(ids):
         raise ProjectFileError("duplicate sources in project.json")

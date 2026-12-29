@@ -20,16 +20,20 @@ from anticline.io import project_file as project_file_module
 from anticline.io.project_file import (
     MAX_DIRECTORY_BYTES,
     MAX_ENTRIES,
+    ONE_PLATE_SCHEMA_VERSION,
     PROJECT_SCHEMA_VERSION,
     BodyDoc,
+    PlateDoc,
     ProjectDoc,
     ProjectFileError,
     SettingsDoc,
     SourceDoc,
+    plates_of,
     read_project,
     source_doc,
     write_project,
 )
+from anticline.model.project import MAX_PLATES
 
 IDENTITY = (1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0)
 STEP_BYTES = b"ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n"
@@ -63,7 +67,7 @@ def _source(data: bytes = STEP_BYTES, **kw: Any) -> SourceDoc:
 
 def _doc(**kw: Any) -> ProjectDoc:
     values: dict[str, Any] = {
-        "schema_version": PROJECT_SCHEMA_VERSION,
+        "schema_version": ONE_PLATE_SCHEMA_VERSION,
         "machine_id": "a1_mini",
         "plate_type": "textured_pei",
         "bodies": (_body(),),
@@ -403,4 +407,165 @@ def test_too_many_anchor_ids_are_refused(
     entries = _valid_entries(_doc(bodies=(_body(**{field: (0, 1, 2, 3)}),)))
     path = _zip(tmp_path / "p.anticline", entries)
     with pytest.raises(ProjectFileError, match="malformed anchors"):
+        _read(path, tmp_path)
+
+
+# ------------------------------------------------------------ several plates (ADR-0027)
+
+
+def _doc3(**kw: Any) -> ProjectDoc:
+    """A valid schema 3 document: two plates, one body on the second."""
+    values: dict[str, Any] = {
+        "schema_version": 3,
+        "plate_type": msgspec.UNSET,
+        "plates": (PlateDoc(plate_type="textured_pei"), PlateDoc(plate_type="cool", name="Lid")),
+        "active_plate": 1,
+        "bodies": (_body(plate=1),),
+    }
+    values.update(kw)
+    return _doc(**values)
+
+
+def _raw(doc: ProjectDoc) -> dict[str, Any]:
+    raw: dict[str, Any] = msgspec.json.decode(_project_bytes(doc))
+    return raw
+
+
+def _open_raw(tmp_path: Path, raw: dict[str, Any]) -> Any:
+    path = _zip(
+        tmp_path / "p.anticline",
+        {"project.json": msgspec.json.encode(raw), "sources/0.step": STEP_BYTES},
+    )
+    return _read(path, tmp_path)
+
+
+def test_schema_3_round_trips_through_the_archive(tmp_path: Path) -> None:
+    src = tmp_path / "cube.step"
+    src.write_bytes(STEP_BYTES)
+    doc = _doc3(sources=(source_doc("src-0", 0, src),))
+    path = tmp_path / "p.anticline"
+    write_project(path, doc, {"src-0": src})
+    loaded = _read(path, tmp_path)
+    assert loaded.doc == doc
+    assert plates_of(loaded.doc) == doc.plates
+
+
+def test_plates_of_gives_the_one_plate_of_an_older_file() -> None:
+    assert plates_of(_doc(plate_type="smooth")) == (PlateDoc(plate_type="smooth"),)
+
+
+def test_unset_fields_are_left_out_of_the_json() -> None:
+    raw = _raw(_doc())
+    assert "plates" not in raw
+    assert "active_plate" not in raw
+    assert "plate" not in raw["bodies"][0]
+    assert raw["plate_type"] == "textured_pei"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"plates": (PlateDoc(plate_type="textured_pei"),)},
+        {"active_plate": 0},
+        {"bodies": (_body(plate=0),)},
+    ],
+    ids=["plates", "active_plate", "body plate"],
+)
+@pytest.mark.parametrize("version", [1, 2])
+def test_old_versions_may_not_use_the_plate_keys(
+    tmp_path: Path, change: dict[str, Any], version: int
+) -> None:
+    path = _zip(tmp_path / "p.anticline", _valid_entries(_doc(schema_version=version, **change)))
+    with pytest.raises(ProjectFileError, match="schema 3"):
+        _read(path, tmp_path)
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_old_versions_need_a_plate_type(tmp_path: Path, version: int) -> None:
+    path = _zip(
+        tmp_path / "p.anticline",
+        _valid_entries(_doc(schema_version=version, plate_type=msgspec.UNSET)),
+    )
+    with pytest.raises(ProjectFileError, match="plate type"):
+        _read(path, tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"plate_type": "textured_pei"}, "both"),
+        ({"plates": msgspec.UNSET}, "plates"),
+        ({"active_plate": msgspec.UNSET}, "plates"),
+        ({"plates": ()}, "plates"),
+        ({"plates": (PlateDoc(plate_type="textured_pei"),) * (MAX_PLATES + 1)}, "plates"),
+        ({"active_plate": -1}, "active plate"),
+        ({"active_plate": 2}, "active plate"),
+        ({"active_plate": 99}, "active plate"),
+        ({"bodies": (_body(plate=-1),)}, "doesn't exist"),
+        ({"bodies": (_body(plate=2),)}, "doesn't exist"),
+        ({"bodies": (_body(),)}, "doesn't exist"),
+        ({"plates": (PlateDoc(plate_type="a/b"), PlateDoc(plate_type="ok"))}, "plate type"),
+        ({"plates": (PlateDoc(plate_type="ok"), PlateDoc(plate_type=""))}, "plate type"),
+        ({"plates": (PlateDoc(plate_type="x" * 65), PlateDoc(plate_type="ok"))}, "plate type"),
+    ],
+)
+def test_malformed_schema_3_files_are_refused(
+    tmp_path: Path, change: dict[str, Any], message: str
+) -> None:
+    path = _zip(tmp_path / "p.anticline", _valid_entries(_doc3(**change)))
+    with pytest.raises(ProjectFileError, match=message):
+        _read(path, tmp_path)
+
+
+def test_one_old_plate_type_is_checked_too(tmp_path: Path) -> None:
+    path = _zip(tmp_path / "p.anticline", _valid_entries(_doc(plate_type="a b;")))
+    with pytest.raises(ProjectFileError, match="plate type"):
+        _read(path, tmp_path)
+
+
+def test_the_newest_known_version_is_3_and_4_is_refused(tmp_path: Path) -> None:
+    assert PROJECT_SCHEMA_VERSION == 3
+    path = _zip(tmp_path / "p.anticline", _valid_entries(_doc3(schema_version=4)))
+    with pytest.raises(ProjectFileError, match="newer Anticline"):
+        _read(path, tmp_path)
+
+
+def test_exactly_max_plates_is_accepted(tmp_path: Path) -> None:
+    plates = (PlateDoc(plate_type="textured_pei"),) * MAX_PLATES
+    path = _zip(
+        tmp_path / "p.anticline",
+        _valid_entries(_doc3(plates=plates, active_plate=MAX_PLATES - 1, bodies=(_body(plate=0),))),
+    )
+    assert len(_read(path, tmp_path).doc.plates) == MAX_PLATES
+
+
+def test_unknown_keys_in_a_plate_entry_are_refused(tmp_path: Path) -> None:
+    raw = _raw(_doc3())
+    raw["plates"][0]["command"] = "calc.exe"
+    with pytest.raises(ProjectFileError, match="command"):
+        _open_raw(tmp_path, raw)
+
+
+@pytest.mark.parametrize("value", ["1", 1.5, None, True])
+def test_plate_numbers_must_be_integers(tmp_path: Path, value: Any) -> None:
+    raw = _raw(_doc3())
+    raw["bodies"][0]["plate"] = value
+    with pytest.raises(ProjectFileError):
+        _open_raw(tmp_path, raw)
+    raw = _raw(_doc3())
+    raw["active_plate"] = value
+    with pytest.raises(ProjectFileError):
+        _open_raw(tmp_path, raw)
+
+
+def test_the_body_limit_counts_for_the_whole_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(project_file_module, "MAX_BODIES", 3)
+    three = tuple(_body(id=f"b{i}", plate=i % 2) for i in range(3))
+    ok = _zip(tmp_path / "ok.anticline", _valid_entries(_doc3(bodies=three)))
+    assert len(_read(ok, tmp_path).doc.bodies) == 3
+    four = tuple(_body(id=f"b{i}", plate=i % 2) for i in range(4))
+    path = _zip(tmp_path / "p.anticline", _valid_entries(_doc3(bodies=four)))
+    with pytest.raises(ProjectFileError, match="too many"):
         _read(path, tmp_path)

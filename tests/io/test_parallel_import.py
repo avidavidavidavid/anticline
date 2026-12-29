@@ -43,7 +43,7 @@ from anticline.io.importer import (
 )
 from anticline.io.project_codec import open_project_file
 from anticline.io.project_file import (
-    PROJECT_SCHEMA_VERSION,
+    ONE_PLATE_SCHEMA_VERSION,
     BodyDoc,
     ProjectDoc,
     ProjectFileError,
@@ -656,7 +656,7 @@ def _project(
         for k, (number, axis) in enumerate(uses)
     )
     doc = ProjectDoc(
-        schema_version=PROJECT_SCHEMA_VERSION,
+        schema_version=ONE_PLATE_SCHEMA_VERSION,
         machine_id="a1_mini",
         plate_type="textured_pei",
         bodies=docs,

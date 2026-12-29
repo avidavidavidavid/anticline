@@ -1,6 +1,6 @@
 # ADR-0027: Several build plates, side by side
 
-**Status:** Proposed, 2026-12-28. The owner decided the behaviour ("this should function like Orca, where the currently selected plate is the one that slices", "Slice all" in the button's menu, one G-code file per plate). The scene, the file format and the slice cache below are proposals.
+**Status:** Accepted, 2026-12-28 (owner)
 
 ## Context
 - [Issue #2](https://github.com/avidavidavidavid/anticline/issues/2) asks for several build plates, and for parts outside the bed to be left out instead of stopping the slice.
