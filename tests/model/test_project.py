@@ -188,6 +188,15 @@ def test_plate_index_finds_body_on_any_plate(bodies: tuple[Body, Body, Body]) ->
         pr.plate_index("zzz")
 
 
+def test_project_body_finds_a_body_on_any_plate(bodies: tuple[Body, Body, Body]) -> None:
+    a, b, c = bodies
+    pr = _three_plates(bodies)
+    assert (pr.body("a"), pr.body("b"), pr.body("c")) == (a, b, c)
+    assert pr.body("c") is c
+    with pytest.raises(KeyError):
+        pr.body("zzz")
+
+
 def test_plate_label_is_name_or_number() -> None:
     pr = Project(plates=(Plate(name="Lid"), Plate(), Plate()))
     assert pr.plate_label(0) == "Lid"
