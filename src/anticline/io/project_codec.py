@@ -13,7 +13,8 @@ Context:
     (which may be file names) never reach it; opening returns the file's ids.
 
     A project with one unnamed plate is written the way it was before there were several
-    plates, so older versions of the app can still open it (ADR-0027).
+    plates, so older versions of the app can still open it (ADR-0027). The same goes for
+    balanced parts: only a project that has one gets the newest version (ADR-0030).
 """
 
 from __future__ import annotations
@@ -38,8 +39,10 @@ from anticline.io.importer import (
     clean_text,
     import_file,
 )
+from anticline.io.project_balance import BalanceDoc, read_balance, write_balance
 from anticline.io.project_file import (
     ONE_PLATE_SCHEMA_VERSION,
+    PLATES_SCHEMA_VERSION,
     PROJECT_SCHEMA_VERSION,
     BodyDoc,
     GeneratedDoc,
@@ -53,6 +56,7 @@ from anticline.io.project_file import (
     write_project,
 )
 from anticline.io.worker_process import DEFAULT_MEMORY_LIMIT, POLL_S
+from anticline.model.balance import Balance
 from anticline.model.body import AnchorBeforeMode, AnchorMode, Body, BodyKind, Role, SourceRef
 from anticline.model.primitives import Shape, SurfaceSpec, surface_mesh, surface_triangle_count
 from anticline.model.project import Plate, Project
@@ -121,7 +125,9 @@ def save_project_file(
     warnings: list[str] = []
     file_ids: dict[str, str] = {}  # in-memory source id -> id in the file
     bodies: list[BodyDoc] = []
-    several = len(project.plates) > 1 or bool(project.plates[0].name)
+    balances: list[Balance] = []
+    balanced = any(body.balance is not None for plate in project.plates for body in plate.bodies)
+    several = balanced or len(project.plates) > 1 or bool(project.plates[0].name)
     numbered = [(i, body) for i, plate in enumerate(project.plates) for body in plate.bodies]
     for index, body in numbered:
         plate: int | msgspec.UnsetType = index if several else msgspec.UNSET
@@ -133,6 +139,11 @@ def save_project_file(
             warnings.append(f"{body.name}: its source file is unknown, so it was not saved")
             continue
         file_id = file_ids.setdefault(ref.file, f"src-{len(file_ids)}")
+        balance: int | msgspec.UnsetType = msgspec.UNSET
+        if body.balance is not None:
+            if body.balance not in balances:
+                balances.append(body.balance)
+            balance = balances.index(body.balance)
         bodies.append(
             BodyDoc(
                 id=body.id,
@@ -152,6 +163,7 @@ def save_project_file(
                 infill_pattern=body.infill_pattern,  # type: ignore[arg-type]  # checked on load
                 wall_loops=body.wall_loops,
                 plate=plate,
+                balance=balance,
             )
         )
     try:
@@ -161,8 +173,9 @@ def save_project_file(
         )
     except OSError as exc:
         raise ProjectFileError(f"a source file could not be read ({exc.strerror or exc})") from exc
+    version = PLATES_SCHEMA_VERSION if several else ONE_PLATE_SCHEMA_VERSION
     doc = ProjectDoc(
-        schema_version=PROJECT_SCHEMA_VERSION if several else ONE_PLATE_SCHEMA_VERSION,
+        schema_version=PROJECT_SCHEMA_VERSION if balances else version,
         machine_id=project.machine_id,
         plate_type=msgspec.UNSET if several else project.plate.plate_type,
         plates=(
@@ -172,6 +185,7 @@ def save_project_file(
         ),
         active_plate=project.active if several else msgspec.UNSET,
         bodies=tuple(bodies),
+        balances=tuple(write_balance(b) for b in balances) if balances else msgspec.UNSET,
         sources=docs,
         settings=settings,
     )
@@ -396,6 +410,8 @@ def open_project_file(
     names = {s.id: clean_text(s.name) or s.id for s in doc.sources}
     warnings: list[str] = []
     built: dict[int, Body] = {}  # doc position -> body, to keep the saved order
+    balances = _balances(doc)
+    unbalanced: list[tuple[str, str]] = []  # part names whose balance is unusable, and why
     triangles = 0
     groups: dict[tuple[str, str], list[int]] = {}
     generated = 0
@@ -482,6 +498,10 @@ def open_project_file(
             except ValueError as exc:
                 warnings.append(f"{name}: invalid placement ({exc})")
                 continue
+            balance = balances[entry.balance] if isinstance(entry.balance, int) else None
+            if isinstance(balance, str):
+                unbalanced.append((name, balance))
+                balance = None
             imported = result.bodies[entry.body_index]
             anchor_tris = frozenset(
                 i for i in entry.anchor_triangles if i < len(imported.mesh.faces)
@@ -505,8 +525,11 @@ def open_project_file(
                 infill_density_pct=entry.infill_density_pct,
                 infill_pattern=entry.infill_pattern,
                 wall_loops=entry.wall_loops,
+                balance=balance,
             )
         del result
+    if unbalanced:
+        warnings.append(_unbalanced_message(unbalanced))
     on_plate: list[list[Body]] = [[] for _ in plates_of(doc)]
     for position in sorted(built):
         number = doc.bodies[position].plate
@@ -570,6 +593,33 @@ def apply_settings(session: SettingsSession, settings: SettingsDoc) -> list[str]
             except SettingError as exc:
                 problems.append(f"Setting {shown!r} was not restored: {clean_text(str(exc))}")
     return problems
+
+
+def _balances(doc: ProjectDoc) -> list[Balance | str]:
+    """Every saved balance, or why it can't be used. Copies of a part share one object."""
+
+    def read(entry: BalanceDoc) -> Balance | str:
+        try:
+            return read_balance(entry, _placement(entry.home))
+        except ValueError as exc:
+            return str(exc)
+
+    return [read(entry) for entry in doc.balances] if isinstance(doc.balances, tuple) else []
+
+
+MAX_NAMED_PARTS: Final = 5
+"""How many parts one warning names before it only counts the rest."""
+
+
+def _unbalanced_message(parts: list[tuple[str, str]]) -> str:
+    """One warning for all parts whose balance is unusable: (name, reason) of each."""
+    (name, reason), count = parts[0], len(parts)
+    if count == 1:
+        return f"{name}: its balance was not restored ({reason}); balance it again"
+    named = ", ".join(name for name, _reason in parts[:MAX_NAMED_PARTS])
+    if count > MAX_NAMED_PARTS:
+        named += f" and {count - MAX_NAMED_PARTS} more"
+    return f"{named}: their balances were not restored ({reason}); balance them again"
 
 
 def _placement(matrix: tuple[float, ...]) -> Transform:

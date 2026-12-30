@@ -523,9 +523,9 @@ def test_one_old_plate_type_is_checked_too(tmp_path: Path) -> None:
         _read(path, tmp_path)
 
 
-def test_the_newest_known_version_is_3_and_4_is_refused(tmp_path: Path) -> None:
-    assert PROJECT_SCHEMA_VERSION == 3
-    path = _zip(tmp_path / "p.anticline", _valid_entries(_doc3(schema_version=4)))
+def test_the_newest_known_version_is_4_and_5_is_refused(tmp_path: Path) -> None:
+    assert PROJECT_SCHEMA_VERSION == 4
+    path = _zip(tmp_path / "p.anticline", _valid_entries(_doc3(schema_version=5)))
     with pytest.raises(ProjectFileError, match="newer Anticline"):
         _read(path, tmp_path)
 
