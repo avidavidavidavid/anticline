@@ -584,7 +584,7 @@ Each stage ends with its exit criteria met, docs updated, a review pass, and sma
     - grid, both directions each layer, at 2·w / density;
     - gyroid after that, evaluated in 3D at each layer surface, so it stays continuous across curved layers.
     - Infill uses the same lift as solid lines (per-vertex bead height).
-  - `SliceSettings()` keeps 100 % density as its plain default, so existing tests and the planar volume check are unchanged. The app uses the catalog's 15 % grid.
+  - `SliceSettings()` keeps 100 % density as its plain default, so existing tests and the planar volume check are unchanged. The app uses the catalog's 15 % cubic (grid until 2026-12-30).
   - **Modifier volumes** (region-based infill v0) come last. They need a small per-modifier settings UI, to discuss first.
 - **Step 1 built (2026-12-05, d01e30e):**
   - top/bottom shells from the part's own layer list;

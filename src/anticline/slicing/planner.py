@@ -166,7 +166,7 @@ class SliceSettings:
     chord_length_mm: float = 1.0
     skin_direction: str = "contour"
     sparse_infill_density_pct: float = 100.0
-    sparse_infill_pattern: str = "grid"
+    sparse_infill_pattern: str = "cubic"
     top_shell_layers: int = 5
     bottom_shell_layers: int = 3
     sparse_infill_speed_mm_s: float = 270.0

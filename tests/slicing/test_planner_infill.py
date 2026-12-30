@@ -420,10 +420,10 @@ def test_from_values_reads_the_new_keys() -> None:
 
 
 def test_from_values_catalog_defaults_for_the_new_keys() -> None:
-    """The catalog defaults are 15 % grid, 5 top and 3 bottom layers."""
+    """The catalog defaults are 15 % cubic, 5 top and 3 bottom layers."""
     s = settings_with()
     assert s.sparse_infill_density_pct == 15.0
-    assert s.sparse_infill_pattern == "grid"
+    assert s.sparse_infill_pattern == "cubic"
     assert (s.top_shell_layers, s.bottom_shell_layers) == (5, 3)
 
 

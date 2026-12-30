@@ -2498,8 +2498,8 @@ def test_choosing_modifier_starts_from_the_plate_infill_settings(
     body = win.project.plate.body(cube.id)
     assert body.role is Role.MODIFIER
     assert body.infill_density_pct == 15.0
-    assert body.infill_pattern == "grid"
-    assert win.placement_view.pattern_combo.currentData() == "grid"
+    assert body.infill_pattern == "cubic"
+    assert win.placement_view.pattern_combo.currentData() == "cubic"
     win.undo()
     assert win.project.plate.body(cube.id).role is Role.PART
 
@@ -2546,7 +2546,7 @@ def test_editing_the_modifier_infill_is_undoable(
     assert (body.infill_density_pct, body.infill_pattern) == (70.0, "rectilinear")
     win.undo()
     body = win.project.plate.body(cube.id)
-    assert (body.infill_density_pct, body.infill_pattern) == (15.0, "grid")
+    assert (body.infill_density_pct, body.infill_pattern) == (15.0, "cubic")
 
 
 def test_modifier_infill_without_a_selection_is_ignored(

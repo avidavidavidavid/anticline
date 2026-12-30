@@ -33,7 +33,7 @@ Key: Value H/M/L = benefit for A1 mini / Qidi PLA-ASA users. Effort S (days), M 
 
 | Feature | What it is | Who has it | Value | Effort | NP |
 |---|---|---|---|---|---|
-| More patterns: cubic, adaptive cubic, quarter cubic, honeycomb, triangles, TPMS-D, TPMS-FK, cross hatch, concentric, Hilbert, etc. (26 in Orca) | Choice of sparse infill geometry | Orca [doc], Prusa, Cura [unverified] | M | S each | adapt: 3D patterns (gyroid, cubic, TPMS) are easy since Anticline evaluates in 3D already; 2D patterns need the surface frame |
+| More patterns: adaptive cubic, quarter cubic, honeycomb, triangles, TPMS-D, TPMS-FK, cross hatch, concentric, Hilbert, etc. (26 in Orca) | Choice of sparse infill geometry | Orca [doc], Prusa, Cura [unverified] | M | S each | adapt: 3D patterns (gyroid, cubic, TPMS) are easy since Anticline evaluates in 3D already; 2D patterns need the surface frame |
 | Lightning infill | Tree-like infill only under top surfaces, saves time and material | Orca [doc], Prusa, Cura [unverified] | M | L | hard: needs support under curved top skins |
 | Adaptive / gradient density | Denser near walls or top; density varying by region | Orca (adaptive cubic), Cura (gradual infill) [unverified] | M | M | adapt: FEATURES has "region-based infill full" |
 | Fill multiline | Several parallel lines per infill path | Orca [doc] | L | S | none |

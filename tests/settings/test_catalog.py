@@ -37,7 +37,7 @@ EXPECTED_DEFAULTS: dict[str, bool | int | float | str] = {
     "top_shell_layers": 5,
     "bottom_shell_layers": 3,
     "sparse_infill_density_pct": 15.0,
-    "sparse_infill_pattern": "grid",
+    "sparse_infill_pattern": "cubic",  # owner, 2026-12-30 (Bambu: grid)
     "outer_wall_speed_mm_s": 200.0,
     "inner_wall_speed_mm_s": 300.0,
     "sparse_infill_speed_mm_s": 270.0,
