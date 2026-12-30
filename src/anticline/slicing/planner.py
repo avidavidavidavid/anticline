@@ -29,7 +29,8 @@ Non-planar (S15, ADR-0010):
 Travel:
     Short hops (shorter than ``retraction_min_travel_mm``, rising or falling at most
     ``SHORT_TRAVEL_MAX_RISE_MM``, as between neighbouring lines of a curved layer) go
-    straight.
+    straight. So does the way from one line of sparse infill to the next while it stays
+    inside the walls (``reduce_infill_retraction``).
     Longer ones and every layer change lift by ``z_hop_mm`` above the higher of the
     two heights, move across, then lower, so the nozzle doesn't drag over printed
     parts. (Retraction itself is added by the post-processor from these travels.)
@@ -64,6 +65,7 @@ from anticline.slicing.paths import (
     SPARSE_PATTERNS,
     bead_spacing,
     gyroid_paths,
+    hops_inside,
     order_paths,
     scanline_fill,
     sparse_fill,
@@ -160,6 +162,7 @@ class SliceSettings:
     max_volumetric_speed_mm3_s: float = 12.0
     z_hop_mm: float = 0.4
     retraction_min_travel_mm: float = 1.0
+    reduce_infill_retraction: bool = True
     resolution_mm: float = 0.012
     min_layer_ratio: float = 0.6
     min_blend_height_mm: float = 0.0
@@ -259,6 +262,7 @@ class SliceSettings:
             max_volumetric_speed_mm3_s=number("max_volumetric_speed_mm3_s"),
             z_hop_mm=number("z_hop_mm"),
             retraction_min_travel_mm=number("retraction_min_travel_mm"),
+            reduce_infill_retraction=flag("reduce_infill_retraction"),
             resolution_mm=number("resolution_mm"),
             min_layer_ratio=number("min_layer_ratio"),
             min_blend_height_mm=number("min_blend_height_mm"),
@@ -519,6 +523,8 @@ SHORT_TRAVEL_MAX_RISE_MM: Final = 0.2
 """A short travel (under ``retraction_min_travel_mm``) changing height by at most this
 goes straight; on a curved layer that's up to an 11° slope over 1 mm, the steepest a
 layer may be."""
+HOP_BUMP_MM: Final = 0.05
+"""A hop inside the infill goes straight if the layer rises at most this far above it, mm."""
 LABEL_KEY_DECIMALS: Final = 6
 """Job heights are compared to this many decimals (nm) when sharing a layer label."""
 
@@ -1519,6 +1525,8 @@ def _travel(
     settings: SliceSettings,
     label: float,
     z_of: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None = None,
+    *,
+    hidden: bool = False,
 ) -> None:
     """Travel to ``target`` (3,), lifting by the Z-hop unless it's a short hop on the layer.
 
@@ -1528,6 +1536,10 @@ def _travel(
     part's top between islands of a continue-to-top layer), and a straight hop at
     the higher end's height would cut through it (owner's question, 2026-12-06;
     review finding 6).
+
+    ``hidden`` says that the way stays inside the infill, between two of its lines. Then
+    a longer hop goes straight as well, unless the layer rises above it. The writer knows
+    such a hop by its single move, and doesn't retract (owner, 2026-12-30).
     """
     feed = settings.travel_speed_mm_s
     here = builder.position
@@ -1553,6 +1565,9 @@ def _travel(
     if short and (rise < 1e-9 or (same_layer and rise <= SHORT_TRAVEL_MAX_RISE_MM)):
         builder.travel_to([target], feed=feed, layer=label)
         return
+    if hidden and same_layer and isinstance(z_of, _FlatHeight) and rise < 1e-9:
+        builder.travel_to([target], feed=feed, layer=label)
+        return
     highest = max(float(here[2]), float(target[2]))
     if z_of is not None and distance > TRAVEL_SAMPLE_MM:
         steps = math.ceil(distance / TRAVEL_SAMPLE_MM)
@@ -1560,6 +1575,10 @@ def _travel(
         path_xy = here[:2] + t * (target[:2] - here[:2])
         with np.errstate(invalid="ignore"):
             along = z_of(path_xy)
+        straight = here[2] + t[:, 0] * (target[2] - here[2])
+        if hidden and same_layer and np.all(along <= straight + HOP_BUMP_MM):
+            builder.travel_to([target], feed=feed, layer=label)
+            return
         if np.isfinite(along).any():
             highest = max(highest, float(np.nanmax(along)))
     safe_z = highest + settings.z_hop_mm
@@ -1719,8 +1738,10 @@ def _plan_layer(
                 if position is None and paths
                 else (position[:2] if position is not None else np.zeros(2))
             )
-            for points, heights in lift.many(order_paths(paths, start_xy)):
-                _travel(builder, points[0], settings, label, z_of)
+            lifted = lift.many(order_paths(paths, start_xy))
+            hidden = _hidden_hops(fill_inner, lifted, feature, settings)
+            for (points, heights), stays_inside in zip(lifted, hidden, strict=True):
+                _travel(builder, points[0], settings, label, z_of, hidden=stays_inside)
                 builder.extrude(
                     points,
                     width=width,
@@ -1730,6 +1751,26 @@ def _plan_layer(
                     layer=label,
                 )
         here = builder.position
+
+
+def _hidden_hops(
+    area: Region,
+    lines: list[tuple[NDArray[np.float64], NDArray[np.float64]]],
+    feature: Feature,
+    settings: SliceSettings,
+) -> list[bool]:
+    """For each line of a fill, whether the way to it from the line before stays inside ``area``.
+
+    Only between two lines of sparse infill, and only if ``reduce_infill_retraction`` is on.
+    Ooze shows on solid layers, and could end up in a top surface.
+    """
+    hidden = np.zeros(len(lines), dtype=bool)
+    if settings.reduce_infill_retraction and feature == Feature.SPARSE_INFILL and len(lines) > 1:
+        ends = np.array([points[-1, :2] for points, _heights in lines[:-1]])
+        starts = np.array([points[0, :2] for points, _heights in lines[1:]])
+        hidden[1:] = hops_inside(area, ends, starts)
+    out: list[bool] = hidden.tolist()
+    return out
 
 
 def _emit_waves(

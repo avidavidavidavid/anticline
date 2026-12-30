@@ -1065,6 +1065,20 @@ BUILTIN_SETTINGS: tuple[SettingDef, ...] = (
         help="Travel moves shorter than this skip retraction. Bambu default: 1 mm.",
     ),
     SettingDef(
+        key="reduce_infill_retraction",
+        label="Skip retraction inside infill",
+        group=Group.RETRACTION,
+        scope=_F,
+        default=True,
+        help=(
+            "Between two lines of sparse infill, the nozzle goes straight to the next line, "
+            "without retracting or lifting, as long as it doesn't leave the area inside the "
+            "walls. A little ooze there stays hidden, and parts with infill print faster. "
+            "Turn it off for filaments that ooze a lot or stick to the nozzle, such as PETG. "
+            "Bambu Studio does the same for PLA."
+        ),
+    ),
+    SettingDef(
         key="z_hop_mm",
         label="Z hop",
         group=Group.RETRACTION,
