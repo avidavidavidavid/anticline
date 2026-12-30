@@ -28,13 +28,17 @@ the front-left, Z up); bulk per-vertex attributes float32; enums uint8.
 
 from __future__ import annotations
 
+import contextlib
 import math
+from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import Any, Final
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
+
+from anticline.model.transform import BedMove
 
 STADIUM_LOSS: Final = 1.0 - math.pi / 4.0
 """Cross-section lost to the rounded bead ends, per unit height² (Slic3r stadium)."""
@@ -241,11 +245,36 @@ class ToolpathBuilder:
         # The last row's feature and bead size, for the continue-straight-on check.
         self._last_feature = int(Feature.TRAVEL)
         self._last_size = (0.0, 0.0)
+        self._move: BedMove | None = None  # see ``moved``
+
+    @contextlib.contextmanager
+    def moved(self, move: BedMove | None) -> Iterator[None]:
+        """Within this, points are given and ``position`` is read as before ``move``.
+
+        Context:
+            A balanced part is planned where it was balanced, and its lines go where the
+            part is now (ADR-0030). None changes nothing.
+        """
+        before, self._move = self._move, move
+        try:
+            yield
+        finally:
+            self._move = before
+
+    def _placed(self, points: ArrayLike) -> NDArray[np.float64]:
+        """``points`` checked, and moved to where they are printed."""
+        pts = _as_points(points)
+        return pts if self._move is None or not len(pts) else self._move.apply(pts)
 
     @property
     def position(self) -> NDArray[np.float64] | None:
         """Where the nozzle is after the moves so far (None before the first move)."""
-        return None if self._last is None else np.array(self._last, dtype=np.float64)
+        if self._last is None:
+            return None
+        here = np.array(self._last, dtype=np.float64)
+        if self._move is not None:
+            here = self._move.undo(here[None])[0]
+        return here
 
     @property
     def last_layer(self) -> float:
@@ -294,7 +323,10 @@ class ToolpathBuilder:
 
         Several points make a multi-leg travel (e.g. lift, move, lower for a Z-hop).
         """
-        pts = _as_points(points)
+        self._travel_to(self._placed(points), feed, layer)
+
+    def _travel_to(self, pts: NDArray[np.float64], feed: float, layer: float) -> None:
+        """``travel_to`` for points that are where they are printed already."""
         if len(pts) == 0:
             return
         self._append(
@@ -338,7 +370,7 @@ class ToolpathBuilder:
         """
         if feature is Feature.TRAVEL:
             raise ValueError("use travel_to for travel moves")
-        pts = _as_points(points)
+        pts = self._placed(points)
         n = len(pts)
         if n < 2:
             raise ValueError(f"an extrusion needs at least 2 points, got {n}")
@@ -358,9 +390,7 @@ class ToolpathBuilder:
             not elsewhere and self._last_feature != Feature.TRAVEL and self._last_size != (w0, h0)
         )
         if elsewhere or resized:
-            self.travel_to(
-                pts[:1], feed=travel_feed if travel_feed is not None else feed, layer=layer
-            )
+            self._travel_to(pts[:1], travel_feed if travel_feed is not None else feed, layer)
         # The vertex we start from (a travel's end) carries the extrusion's start size.
         self._fixes.append((self._rows - 1, w0, h0))
         self._append(

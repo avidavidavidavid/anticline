@@ -929,7 +929,7 @@ Each stage ends with its exit criteria met, docs updated, a review pass, and sma
 - **Two numbers about an axis:** the offset of the center of mass, and the wobble (the products of inertia), which appears even without an offset when the weight sits on opposite sides at different heights.
 - **Two ways to balance:** more or less plastic inside the part in the right places (which way is compared in [ADR-0030](adr/0030-balancing-parts-that-spin.md)), and moving a loose hub inside a part, with the overlap cut from one of them. Moving a hub corrects the offset only.
 - **Where:** right-click a part, "Balance…", in a view with only that part, in code areas of its own. The result belongs to the part, is saved in the project and turns with it.
-- **Order:** cubic infill (built, the default since 2026-12-30), center of mass in Preview (built), axis from a cylindrical face, balancing with infill, moving a hub, other ways to set the axis. A small validation print with a known imbalance comes before anyone relies on the numbers.
+- **Order:** cubic infill (built, the default since 2026-12-30), center of mass in Preview (built), axis from a cylindrical face (built), balancing with the width of the infill lines (built, not printed yet), split cubes, moving a hub, other ways to set the axis. A small validation print with a known imbalance comes before anyone relies on the numbers.
 - **First finding:** a hole can make its side heavier. With 15 % infill, the walls around the hole weigh more than the infill that is gone.
 
 ### Phase 3+ (post-MVP roadmap, so the reach goals have a home)

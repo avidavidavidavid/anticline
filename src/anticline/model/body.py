@@ -23,6 +23,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from anticline.io.step_mesh import TriMesh
+from anticline.model.balance import Balance
 from anticline.model.transform import Transform
 
 if TYPE_CHECKING:
@@ -134,6 +135,8 @@ class Body:
             along its edge (owner, 2026-12-06: seamless, unlike Orca/Bambu).
         generated: For a generated surface (ADR-0021): its shape and parameters,
             from which ``mesh`` was built; None for bodies from a file.
+        balance: How the part was balanced about an axis (ADR-0030), or None. It moves
+            and turns with the part on the bed.
 
     Raises:
         ValueError: From ``__post_init__`` if ``face_ids`` doesn't match the mesh.
@@ -156,6 +159,7 @@ class Body:
     infill_pattern: str | None = None
     wall_loops: int | None = None
     generated: SurfaceSpec | None = None
+    balance: Balance | None = None
 
     def __post_init__(self) -> None:
         if self.face_ids.shape != (len(self.mesh.faces),):
@@ -210,6 +214,7 @@ class Body:
             and self.infill_pattern == other.infill_pattern
             and self.wall_loops == other.wall_loops
             and self.generated == other.generated
+            and self.balance == other.balance
             and self.transform == other.transform
             and self.mesh == other.mesh
             and (

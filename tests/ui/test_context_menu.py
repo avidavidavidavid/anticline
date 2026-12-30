@@ -278,6 +278,7 @@ def test_the_entries_of_a_part_come_in_order_with_a_separator(
     assert texts == [
         "Lay this face flat",
         "Mark this face as an anchor",
+        "Balance…",
         "Drop to plate",
         None,
         "Copy",

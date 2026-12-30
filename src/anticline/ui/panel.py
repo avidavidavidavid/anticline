@@ -306,7 +306,7 @@ class PanelTracker(QtCore.QObject):
         return bool(self._active())
 
     def add_follower(
-        self, follower: FloatingToolbar, workspaces: tuple[str, ...] = ("Prepare",)
+        self, follower: FloatingPanel | FloatingToolbar, workspaces: tuple[str, ...] = ("Prepare",)
     ) -> None:
         """Keep another floating window glued to the viewport, shown in ``workspaces``."""
         self.followers.append(follower)

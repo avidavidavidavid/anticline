@@ -16,7 +16,7 @@ from anticline.io.importer import MAX_NAME_CHARS
 from anticline.io.project_codec import open_project_file, save_project_file
 from anticline.io.project_file import (
     ONE_PLATE_SCHEMA_VERSION,
-    PROJECT_SCHEMA_VERSION,
+    PLATES_SCHEMA_VERSION,
     ProjectFileError,
     SettingsDoc,
 )
@@ -87,7 +87,7 @@ def test_several_plates_are_written_as_schema_3(tmp_path: Path) -> None:
     path = tmp_path / "p.anticline"
     save_project_file(path, _several(), {}, SettingsDoc())
     raw = _saved_json(path)
-    assert raw["schema_version"] == PROJECT_SCHEMA_VERSION == 3
+    assert raw["schema_version"] == PLATES_SCHEMA_VERSION == 3
     assert "plate_type" not in raw
     assert raw["active_plate"] == 2
     assert [p["plate_type"] for p in raw["plates"]] == [
@@ -271,7 +271,7 @@ def test_a_plate_name_of_only_control_characters_becomes_unnamed(tmp_path: Path)
     ("edit", "message"),
     [
         (lambda raw: raw.__setitem__("schema_version", 2), "no plate type"),
-        (lambda raw: raw.__setitem__("schema_version", 4), "newer Anticline"),
+        (lambda raw: raw.__setitem__("schema_version", 5), "newer Anticline"),
         (lambda raw: raw.__setitem__("plate_type", "textured_pei"), "both"),
         (lambda raw: raw.pop("plates"), "plates"),
         (lambda raw: raw.pop("active_plate"), "plates"),
@@ -291,7 +291,7 @@ def test_a_plate_name_of_only_control_characters_becomes_unnamed(tmp_path: Path)
         (lambda raw: raw["plates"][0].__setitem__("plate_type", "textured_pei\n"), "plate type"),
         (lambda raw: raw.__setitem__("machine_id", "a1_mini\n"), "machine id"),
         # The version is judged before the fields, which a newer file may have more of.
-        (lambda raw: raw.update(schema_version=4, beds=[]), "newer Anticline"),
+        (lambda raw: raw.update(schema_version=5, beds=[]), "newer Anticline"),
         (lambda raw: raw["plates"][0].__setitem__("extra", 1), "extra"),
     ],
 )

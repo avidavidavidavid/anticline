@@ -36,10 +36,13 @@ import msgspec
 
 from anticline.core.jsonfile import JsonFileError, decode_json, encode_pretty
 from anticline.io.importer import clean_text
+from anticline.io.project_balance import BalanceDoc
 from anticline.model.project import MAX_PLATES
 
-PROJECT_SCHEMA_VERSION: Final = 3
-"""Newest version read. 3 (2026-12-28, ADR-0027): several plates."""
+PROJECT_SCHEMA_VERSION: Final = 4
+"""Newest version read. 4 (2026-12-30, ADR-0030): balanced parts."""
+PLATES_SCHEMA_VERSION: Final = 3
+"""Written for several plates without a balanced part. 3 (2026-12-28, ADR-0027)."""
 ONE_PLATE_SCHEMA_VERSION: Final = 2
 """Written while a project has one unnamed plate, so versions up to 0.1.0b5 can open it.
 2 (2026-12-19, ADR-0021): bodies may be generated surfaces instead of coming from a source."""
@@ -131,6 +134,8 @@ class BodyDoc(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=T
     """A generated surface's shape (ADR-0021, schema 2); exactly one of this and ``source``."""
     plate: int | msgspec.UnsetType = msgspec.UNSET
     """Index in ``ProjectDoc.plates`` of the plate it is on (schema 3; left out before)."""
+    balance: int | msgspec.UnsetType = msgspec.UNSET
+    """Index in ``ProjectDoc.balances`` if the part is balanced (schema 4)."""
 
 
 class PlateDoc(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -172,6 +177,8 @@ class ProjectDoc(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_field
     active_plate: int | msgspec.UnsetType = msgspec.UNSET
     """Index of the plate that was active when it was saved (schema 3; left out before)."""
     bodies: tuple[BodyDoc, ...]
+    balances: tuple[BalanceDoc, ...] | msgspec.UnsetType = msgspec.UNSET
+    """How parts are balanced; copies of a part share an entry (schema 4)."""
     sources: tuple[SourceDoc, ...]
     settings: SettingsDoc = msgspec.field(default_factory=SettingsDoc)
     extensions: dict[str, object] = msgspec.field(default_factory=dict)
@@ -211,7 +218,8 @@ def write_project(path: Path, doc: ProjectDoc, sources: Mapping[str, Path]) -> N
         sources: Source id -> the file on disk to embed.
 
     Raises:
-        ProjectFileError: If a source is missing or the file cannot be written.
+        ProjectFileError: If a source is missing, ``project.json`` would be too large to
+            open again, or the file cannot be written.
     """
     tmp_name: str | None = None
     try:
@@ -222,7 +230,14 @@ def write_project(path: Path, doc: ProjectDoc, sources: Mapping[str, Path]) -> N
             with zipfile.ZipFile(
                 tmp, "w", compression=zipfile.ZIP_DEFLATED, strict_timestamps=False
             ) as archive:
-                archive.writestr("project.json", encode_pretty(doc))
+                manifest = encode_pretty(doc)
+                if len(manifest) > MAX_MANIFEST_BYTES:
+                    # Reading refuses it, so say so while the project is still open.
+                    raise ProjectFileError(
+                        f"{path.name}: the project is too large to save (too many marked "
+                        "faces or balanced parts)"
+                    )
+                archive.writestr("project.json", manifest)
                 for source in doc.sources:
                     if not _SOURCE_MEMBER.match(source.member):
                         raise ProjectFileError(f"bad source member name {source.member!r}")
@@ -449,6 +464,22 @@ def _validate_plates(doc: ProjectDoc) -> None:
         raise ProjectFileError("project.json has a malformed plate type")
 
 
+def _validate_balances(doc: ProjectDoc) -> None:
+    """Check that only a schema 4 file has balanced parts, and each refers to an entry."""
+    listed = doc.balances if isinstance(doc.balances, tuple) else ()
+    if doc.schema_version < 4 and doc.balances is not msgspec.UNSET:
+        raise ProjectFileError("project.json: balanced parts need schema 4")
+    if len(listed) > MAX_BODIES:
+        raise ProjectFileError("the project has too many balanced parts")
+    for body in doc.bodies:
+        if body.balance is msgspec.UNSET:
+            continue
+        if not isinstance(body.balance, int) or not 0 <= body.balance < len(listed):
+            raise ProjectFileError(
+                f"body {clean_text(body.id, 40)!r} has a balance that doesn't exist"
+            )
+
+
 def plates_of(doc: ProjectDoc) -> tuple[PlateDoc, ...]:
     """The plates of a validated document, whichever version it was written as."""
     if isinstance(doc.plates, tuple):
@@ -470,6 +501,7 @@ def _validate(doc: ProjectDoc) -> None:
     if not _ID.match(doc.machine_id):
         raise ProjectFileError("project.json has a malformed machine id")
     _validate_plates(doc)
+    _validate_balances(doc)
     ids = [s.id for s in doc.sources]
     if len(set(ids)) != len(ids) or len({s.member for s in doc.sources}) != len(ids):
         raise ProjectFileError("duplicate sources in project.json")

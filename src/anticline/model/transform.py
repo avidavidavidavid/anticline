@@ -29,6 +29,11 @@ from numpy.typing import NDArray
 GIMBAL_EPS: Final = 1e-9
 """|cos(Ry)| below this is treated as gimbal lock (Ry = ±90°)."""
 
+LEVEL_TOLERANCE: Final = 1e-9
+"""Most a placement may differ from a pure turn about Z, per matrix entry."""
+LIFT_TOLERANCE_MM: Final = 1e-6
+"""Most a part may have moved up or down and still have the same layers."""
+
 type Vec3 = tuple[float, float, float]
 
 
@@ -233,3 +238,64 @@ class Transform:
         m = np.array(self.matrix)
         m[:3, 3] += np.asarray(delta_mm, dtype=np.float64)
         return Transform(m)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class BedMove:
+    """A turn about the vertical and a shift along the bed.
+
+    Attributes:
+        cos: Cosine of the turn.
+        sin: Sine of the turn, positive counter-clockwise seen from above.
+        shift: Where the bed's origin goes, mm, float64 (2,).
+    """
+
+    cos: float
+    sin: float
+    shift: NDArray[np.float64]
+
+    @classmethod
+    def between(cls, before: Transform, after: Transform) -> BedMove | None:
+        """The move that takes one placement to another; None if it isn't such a move.
+
+        A part that was tilted, scaled or lifted has other layers, so its lines can't
+        just be moved along.
+        """
+        m = after.matrix @ np.linalg.inv(before.matrix)
+        c, s = float(m[0, 0]), float(m[1, 0])
+        size = math.hypot(c, s)
+        if size == 0.0:
+            return None
+        c, s = c / size, s / size
+        flat = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+        if np.abs(m[:3, :3] - flat).max() > LEVEL_TOLERANCE or abs(m[2, 3]) > LIFT_TOLERANCE_MM:
+            return None
+        return cls(c, s, np.array(m[:2, 3]))
+
+    @property
+    def angle_rad(self) -> float:
+        """The turn, radians."""
+        return math.atan2(self.sin, self.cos)
+
+    def apply(self, points: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Points (n, 2) or (n, 3) after the move; heights don't change."""
+        out = np.array(points, dtype=np.float64)
+        x, y = points[:, 0], points[:, 1]
+        out[:, 0] = self.cos * x - self.sin * y + self.shift[0]
+        out[:, 1] = self.sin * x + self.cos * y + self.shift[1]
+        return out
+
+    def undo(self, points: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Where points (n, 2) or (n, 3) were before the move."""
+        out = np.array(points, dtype=np.float64)
+        x, y = points[:, 0] - self.shift[0], points[:, 1] - self.shift[1]
+        out[:, 0] = self.cos * x + self.sin * y
+        out[:, 1] = self.cos * y - self.sin * x
+        return out
+
+    def undo_placement(self, placement: Transform) -> Transform:
+        """A placement seen from the part's old place, such as a modifier's in the part."""
+        m = np.eye(4)
+        m[:2, :2] = [[self.cos, -self.sin], [self.sin, self.cos]]
+        m[:2, 3] = self.shift
+        return Transform(np.linalg.inv(m) @ placement.matrix)

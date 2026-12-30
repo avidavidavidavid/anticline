@@ -100,7 +100,7 @@ def run_case(label, anchor_z, lines_fn, R, xy=XY_GAP):
     orig = P.grid_support_solid
     P.grid_support_solid = lambda _part, _thr: SupportSolid(built)
     try:
-        blocked, done = P._plan_field_supports(solid, stack, main, s)
+        blocked, done, _body = P._plan_field_supports(solid, stack, main, s)
     finally:
         P.grid_support_solid = orig
     dt = time.perf_counter() - t0

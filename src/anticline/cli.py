@@ -69,8 +69,8 @@ from anticline.pipeline import (
     build_gcode,
     export_gcode_file,
     plate_gcode_path,
-    skipped_parts_message,
     slice_and_check,
+    slice_warnings,
 )
 from anticline.post.bambu import GcodeResult, PostError, PostSettings, format_duration
 from anticline.settings.catalog import BUILTIN_CATALOG
@@ -695,11 +695,10 @@ def run_slice(
         except SliceError as exc:
             raise CliError(f"{where}slicing failed: {exc}") from None
         sliced_s = time.perf_counter() - plate_started
-        skipped = skipped_parts_message(sliced.skipped_parts)
-        if skipped:
-            warnings.append(where + skipped)
+        for message in slice_warnings(sliced):
+            warnings.append(where + message)
             if not args.quiet:
-                err.write(f"warning: {clean_lines(where + skipped)}\n")
+                err.write(f"warning: {clean_lines(where + message)}\n")
         try:
             if to_stdout:
                 gcode = build_gcode(sliced.toolpath, machine, post_settings, plate_type)

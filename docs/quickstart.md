@@ -29,6 +29,13 @@ Anticline is a slicer for FDM 3D printers whose layers don't have to be flat: th
 - Supports currently start from the bed only. Tree supports on a part with an anchor are skipped, and the preview says so.
 - **Process → Adhesion → Brim type:** outer brim or mouse ears.
 
+## Balancing a part that spins
+1. In Prepare, right-click the part and choose **Balance…**.
+2. Click the round hole it spins on. The panel shows its weight and how far its center of mass is off the axis.
+3. Choose what may happen to the weight, press **Balance**, compare, and press **Keep**.
+- It makes some infill lines thicker and others thinner; the outside doesn't change. You can move, turn and copy the part afterwards. If you tilt or scale it, or change the settings it depends on, slicing tells you to balance it again.
+- The numbers are calculated from the lines, not measured, and no test print has confirmed them yet. Check a fast part on a balancer before you use it.
+
 ## When something goes wrong
 - Click the logo (top left) or press **Ctrl+Shift+B** to **Report a bug**: it saves your description, the app version and the recent log as a text file in your user folder. To report it, press **Save and open GitHub issue…** instead: you get a preview of the issue (with your user name, computer name, addresses and project name removed) that you can edit, and then your browser opens a pre-filled GitHub page; nothing is sent until you press Submit there. You can also attach the saved file to a new issue at https://github.com/avidavidavidavid/anticline/issues (look through it first; it contains your file names and settings).
 - Logs are in `%LOCALAPPDATA%\Anticline\logs`. Your settings and presets are in `%APPDATA%\Anticline`.

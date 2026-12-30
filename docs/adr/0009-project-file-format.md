@@ -45,4 +45,4 @@ Saving renumbers the sources `src-0`, `src-1`... and writes atomically (temporar
 - New fields need a `schema_version` bump with a migration, or go under `extensions`.
 - Anchor assignments (S12) and blend settings (S14 onwards) will extend the body records.
 - Revisit if re-import time becomes a problem (a cached mesh could be added later, verified against the source hash), or if OCCT output changes between versions in a way that moves face ids.
-- **Later:** `schema_version` 3 adds a list of plates and a plate number on each body ([ADR-0027](0027-several-build-plates.md)). A project with one unnamed plate is still written as version 2.
+- **Later:** `schema_version` 3 adds a list of plates and a plate number on each body ([ADR-0027](0027-several-build-plates.md)). A project with one unnamed plate is still written as version 2. Version 4 adds a list of balances, which bodies refer to by number ([ADR-0030](0030-balancing-parts-that-spin.md)); only a project with a balanced part is written as version 4.

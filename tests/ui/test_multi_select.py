@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import threading
 from pathlib import Path
 from typing import Any, cast
 
@@ -440,10 +439,8 @@ def test_stop_link_stops_the_running_slice(win: window_module.MainWindow, qtbot:
 
 
 def test_slice_and_check_returns_stopped_when_cancelled(win: window_module.MainWindow) -> None:
-    """A cancel event already set gives SLICE_STOPPED, not an error message."""
-    event = threading.Event()
-    event.set()
+    """A slice that is told to stop gives SLICE_STOPPED, not an error message."""
     machine = win._current_machine()
     settings = SliceSettings()
-    result = window_module._slice_and_check(win.project.plate, settings, machine, event)
+    result = window_module._slice_and_check(win.project.plate, settings, machine, lambda: True)
     assert result == window_module.SLICE_STOPPED

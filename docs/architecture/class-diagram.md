@@ -335,6 +335,7 @@ classDiagram
         +tuple~PlateDoc~ plates  (version 3)
         +int active_plate  (version 3)
         +tuple~BodyDoc~ bodies
+        +tuple~BalanceDoc~ balances  (version 4)
         +tuple~SourceDoc~ sources
         +SettingsDoc settings
         +dict extensions
@@ -349,6 +350,17 @@ classDiagram
         +tuple~float~ matrix
         +bool visible
         +int plate  (version 3)
+        +int balance  (version 4)
+    }
+    class BalanceDoc {
+        +tuple~float~ home
+        +tuple axis_point, axis_direction
+        +str goal
+        +float target_g
+        +tuple grid_origin, grid_size
+        +float grid_cell_mm
+        +bytes shares
+        +str fingerprint
     }
     class PlateDoc {
         +str name
@@ -379,6 +391,8 @@ classDiagram
     }
     ProjectDoc "1" o-- "*" BodyDoc
     ProjectDoc "1" o-- "*" PlateDoc
+    ProjectDoc "1" o-- "*" BalanceDoc
+    BodyDoc ..> BalanceDoc : by index
     ProjectDoc "1" o-- "*" SourceDoc
     ProjectDoc --> SettingsDoc
     LoadedProject --> ProjectDoc
@@ -386,6 +400,66 @@ classDiagram
 ```
 
 Functions: `io.project_file.write_project` / `read_project` / `source_doc` (error `ProjectFileError`); `io.project_codec.save_project_file` / `open_project_file` (opening re-imports each source through the worker).
+
+### `anticline.balance` (ADR-0030)
+How a part that spins is measured and balanced. The result is a `model.balance.Balance` on the body; `slicing.planner` prints it.
+
+```mermaid
+classDiagram
+    direction LR
+    class Axis {
+        <<frozen dataclass>>
+        +ndarray point  (3 float64)
+        +ndarray direction  (3 float64)
+        +placed(transform) Axis
+        +seen_from(transform) Axis
+    }
+    class Spin {
+        <<frozen dataclass>>
+        +float volume_mm3
+        +ndarray offset_mm
+        +ndarray wobble_mm5
+        +ndarray center_mm
+        +force_n(rpm, density) float
+        +couple_n_mm(rpm, density) float
+    }
+    class Balance {
+        <<frozen dataclass>>
+        +Transform home
+        +ndarray axis_point, axis_direction
+        +BalanceGoal goal
+        +WidthField widths
+        +float target_g
+        +str fingerprint
+    }
+    class WidthField {
+        <<frozen dataclass>>
+        +ndarray origin
+        +float cell_mm
+        +ndarray shares  (nx,ny,nz)
+        +at(points) ndarray
+    }
+    class WidthPlan {
+        <<frozen dataclass>>
+        +WidthField field
+        +float corrected
+        +float added_mm3, removed_mm3
+    }
+    class Balanced {
+        <<frozen dataclass>>
+        +Body body
+        +Spin before, after
+        +WidthPlan plan
+    }
+    Balance --> WidthField
+    WidthPlan --> WidthField
+    Balanced --> Spin
+    Balanced --> WidthPlan
+    Balanced ..> Balance : on its body
+    Axis ..> Balanced : balance_part(plate, part, axis, settings)
+```
+
+Functions: `balance.part.balance_part`, `measure_part`, `fingerprint`, `out_of_date`; `balance.widths.infill_effect`, `choose_widths` (errors `BalanceError`, `WeightOutOfReach`); `balance.axis.cylinder_at` (error `AxisError`). In the app, `ui.balance_view.BalanceView` runs them and `BalancePanel` shows the numbers.
 
 ## Planned (target model, PLAN §4)
 Already implemented, so no longer shown here: `PlanarField`, `Toolpath` (with an extra `layer` column) and the Bambu G-code writer. The Bambu writer exists as the function `generate_gcode`, not yet behind a `PostProcessor` interface. `LayerField` exists with only `layers(z_top)`; `surface(k)` is planned for non-planar fields (S12). `Project`, `Plate`, `Body` and `Transform` live in `anticline.model` (S5), and may differ from this sketch (not re-checked in this update; read the code).

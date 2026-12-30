@@ -50,8 +50,10 @@ import numpy as np
 from numpy.typing import NDArray
 
 from anticline.model.anchors import steep_anchor_mask
+from anticline.model.balance import WidthField
 from anticline.model.body import Body, BodyKind, Role
 from anticline.model.project import Plate
+from anticline.model.transform import BedMove
 from anticline.slicing import waves
 from anticline.slicing.anchor_clip import anchor_coverage, anchor_outline
 from anticline.slicing.blend import CURVED_REFINE_MM, BlendError, anchor_range, is_single_plane
@@ -73,6 +75,7 @@ from anticline.slicing.paths import (
     zoned_walls,
 )
 from anticline.slicing.stack import StackAnchor, StackedField, build_stack
+from anticline.slicing.support_clash import SupportedParts, first_clash
 from anticline.slicing.support_solid import (
     fin_support_solid,
     grid_support_solid,
@@ -87,6 +90,7 @@ from anticline.slicing.supports import (
 )
 from anticline.slicing.surface import AnchorSurface
 from anticline.slicing.tree import plan_tree_supports
+from anticline.slicing.widths import vary_width
 from anticline.toolpath.ir import Feature, Toolpath, ToolpathBuilder, bead_area
 from anticline.toolpath.safety import EDGE_TOLERANCE_MM
 
@@ -325,6 +329,11 @@ class SliceResult:
             and the log says which.
         skipped_parts: Names of the parts left out because they aren't fully on the
             bed, in plate order. Every caller must tell the user about them.
+        lost_balance: Names of the parts that were balanced and then tilted, scaled or
+            lifted (ADR-0030). They are sliced like any other part, so they aren't
+            balanced. Every caller must tell the user about them too.
+        old_balance: Names of the parts that are balanced for another shape or other
+            settings, so they may be off. ``pipeline.slice_and_check`` fills it in.
     """
 
     toolpath: Toolpath
@@ -334,6 +343,8 @@ class SliceResult:
     support_blocked_mm2: float = 0.0
     support_skipped_curved: bool = False
     skipped_parts: tuple[str, ...] = ()
+    lost_balance: tuple[str, ...] = ()
+    old_balance: tuple[str, ...] = ()
 
 
 def printable_bodies(plate: Plate) -> list[Body]:
@@ -378,9 +389,10 @@ def slice_plate(
     Raises:
         SliceError: If there is nothing to print (also if every part is off the
             bed), a part floats above the bed, lies wholly below it or is taller
-            than ``bed_mm``, a part isn't a closed
-            solid, or an anchor can't be used (too steep, folding, not covering its
-            part, too close to the bed, or a case that comes in S16).
+            than ``bed_mm``, a part isn't a closed solid, a balanced part overlaps
+            another, supports would run into a part that is laid out separately,
+            or an anchor can't be used (too steep, folding, not covering
+            its part, too close to the bed, or a case that comes in S16).
 
     Algorithm:
         Parts without anchors are unioned and laid out by ``field``; a part with
@@ -392,6 +404,10 @@ def slice_plate(
         Per island: inner walls, then the outer wall (each loop starting at the
         vertex nearest the nozzle), then the fill in nearest-neighbour order. Flat
         fill turns 90° every layer; curved fill runs along the gap's contours.
+
+        A balanced part (ADR-0030) is laid out by itself, at the place where it was
+        balanced, and its lines are moved to where it is now. So they are the same
+        lines wherever it lies and whatever lies beside it.
     """
     _check_layer_heights(settings)
     bodies = printable_bodies(plate)
@@ -401,9 +417,14 @@ def slice_plate(
     _check_on_plate(bodies, bed_mm)
     anchored = _anchored_parts(plate, bodies)
     flat_bodies = [b for b in bodies if not any(b is part for part, _anchors in anchored)]
+    moves = {b.id: move for b in bodies if (move := _balance_move(b)) is not None}
+    balanced = [b for b in flat_bodies if b.id in moves]
+    flat_bodies = [b for b in flat_bodies if b.id not in moves]
     jobs: list[_Job] = []
     series: list[tuple[list[_Job], list[bool]]] = []
+    groups: list[tuple[str, Solid, list[_Job]]] = []  # what is laid out separately
     volume = 0.0
+    stop = _stopper(cancel)
     flat_solid: Solid | None = None
     if flat_bodies:
         flat_solid = _solid(flat_bodies)
@@ -414,23 +435,48 @@ def slice_plate(
         flat_jobs = [_Job(flat_solid, layer) for layer in flat_field.layers(float(hi[2]))]
         jobs.extend(flat_jobs)
         series.append((flat_jobs, [True] * len(flat_jobs)))
+        named = flat_bodies[0].name if len(flat_bodies) == 1 else "another part"
+        groups.append((named, flat_solid, flat_jobs))
         volume += flat_solid.volume
     placed: list[Solid] = [flat_solid] if flat_solid is not None else []
+    for part in balanced:
+        stop()
+        solid = _own_place(part, placed, "a balanced part has to be on its own")
+        placed.append(solid)
+        volume += solid.volume
+        home = _solid([_at_home(part)])
+        flat_field = field or PlanarField(
+            settings.layer_height_mm, settings.initial_layer_height_mm
+        )
+        own_jobs = [_Job(home, layer) for layer in flat_field.layers(float(home.bounds()[1][2]))]
+        _mark_balanced(own_jobs, part, moves)
+        jobs.extend(own_jobs)
+        series.append((own_jobs, [True] * len(own_jobs)))
+        groups.append((part.name, solid, own_jobs))
     stacked: list[tuple[Solid, _PartStack, list[_Job]]] = []  # for supports (ADR-0019)
-    stop = _stopper(cancel)
     for part, anchor_bodies in anchored:
         stop()
-        bent = _solid([part])
-        if any(other.intersection(bent).volume > 1e-6 for other in placed):
-            raise SliceError(
-                f"{part.name} overlaps another part; overlapping parts with anchors can't be "
-                "sliced yet (merge them into one part)"
-            )
+        bent = _own_place(
+            part,
+            placed,
+            "overlapping parts with anchors can't be sliced yet (merge them into one part)",
+        )
+        placed.append(bent)
+        lying = bent  # where it is printed; below, a balanced part is seen at home
+        if part.id in moves:
+            home_part = _at_home(part)
+            anchor_bodies = [
+                home_part if b is part else _seen_from_home(b, moves[part.id])
+                for b in anchor_bodies
+            ]
+            part, bent = home_part, _solid([home_part])
         stack = _part_stack(part, anchor_bodies, bent, settings, slope_limit_deg)
         main, pieces = _stack_jobs(bent, stack, settings)
+        _mark_balanced(main + pieces, part, moves)
         stacked.append((bent, stack, main))
         jobs.extend(main + pieces)
         series.append((main, [True] * len(main)))
+        groups.append((part.name, lying, main))
         if pieces:
             # Flat pieces beside a zone: their neighbours past the zone's range are
             # the part's own layers there (classification context, not reprinted).
@@ -442,7 +488,6 @@ def slice_plate(
                 (context, [False] * len(below) + [True] * len(pieces) + [False] * len(above))
             )
         volume += bent.volume
-        placed.append(bent)
     for job, source in _sources(jobs):
         stop()
         job.outline = _cut(_Job(source, job.layer), settings)
@@ -462,18 +507,23 @@ def slice_plate(
             stop()
             if settings.support_pattern == "fin":
                 # Fins are 3D bodies on every series (ADR-0018 on the ADR-0019 path).
-                blocked, done = _plan_field_supports(
+                blocked, done, _body = _plan_field_supports(
                     members[0].solid, None, members, settings, stop
                 )
                 support_blocked += blocked
                 support_skipped = support_skipped or not done
             else:
                 support_blocked += _plan_supports(members, settings)
+        columns: dict[int, Solid] = {}
         for part_solid, stack, main in stacked:
             stop()
-            blocked, done = _plan_field_supports(part_solid, stack, main, settings, stop)
+            blocked, done, columns[id(main)] = _plan_field_supports(
+                part_solid, stack, main, settings, stop
+            )
             support_blocked += blocked
             support_skipped = support_skipped or not done
+        stop()
+        _check_supports_apart(groups, columns)
     if settings.bridge_method == "wave_overhangs":
         for members, own in series:
             if not all(own):
@@ -514,7 +564,79 @@ def slice_plate(
         support_blocked,
         support_skipped,
         skipped_parts=skipped,
+        lost_balance=tuple(b.name for b in bodies if b.balance is not None and b.id not in moves),
     )
+
+
+def _balance_move(body: Body) -> BedMove | None:
+    """From where a balanced part was balanced to where it is; None if it isn't balanced.
+
+    Also None if it was tilted, scaled or lifted since: its old lines don't fit any more.
+    """
+    if body.balance is None:
+        return None
+    return BedMove.between(body.balance.home, body.transform)
+
+
+def _at_home(body: Body) -> Body:
+    """A balanced part where it was balanced; any other part as it is."""
+    return body if body.balance is None else body.with_transform(body.balance.home)
+
+
+def _seen_from_home(body: Body, move: BedMove | None) -> Body:
+    """Another body as it lies beside a balanced part, once that part is at home."""
+    return body if move is None else body.with_transform(move.undo_placement(body.transform))
+
+
+def _own_place(part: Body, placed: list[Solid], why: str) -> Solid:
+    """A part's solid as it lies on the bed, after checking that it overlaps no other."""
+    solid = _solid([part])
+    if any(other.intersection(solid).volume > 1e-6 for other in placed):
+        raise SliceError(f"{part.name} overlaps another part; {why}")
+    return solid
+
+
+def _mark_balanced(jobs: list[_Job], part: Body, moves: Mapping[str, BedMove]) -> None:
+    """Tell the layers of a balanced part where to go and how wide their infill is."""
+    if part.balance is not None and part.id in moves:
+        for job in jobs:
+            job.move, job.widths = moves[part.id], part.balance.widths
+
+
+def _check_supports_apart(
+    groups: list[tuple[str, Solid, list[_Job]]], columns: Mapping[int, Solid]
+) -> None:
+    """Refuse a plate where supports would be printed into a part or into other supports.
+
+    Args:
+        groups: Name, solid where it is printed, and layers of everything that was laid
+            out separately.
+        columns: The support body of a group cut by curved layers, by ``id`` of its layers.
+
+    Raises:
+        SliceError: Naming the two parts.
+    """
+    if len(groups) < 2:
+        return
+    supported = []
+    for name, solid, jobs in groups:
+        if id(jobs) in columns:
+            body = columns[id(jobs)].moved(jobs[0].move if jobs else None)
+            supported.append(SupportedParts(name, solid, body))
+        else:
+            layers = [
+                (job.layer.section_z, job.support.area.moved(job.move))
+                for job in jobs
+                if job.support is not None
+            ]
+            supported.append(SupportedParts(name, solid, layers=tuple(layers)))
+    clash = first_clash(supported)
+    if clash is not None:
+        first, second = sorted(clash, key=lambda name: name == "another part")
+        raise SliceError(
+            f"{first} and {second} are too close together: the supports of one would run into "
+            "the other. Move them apart, or turn supports off."
+        )
 
 
 TRAVEL_SAMPLE_MM: Final = 1.0
@@ -556,6 +678,9 @@ class _Job:
         wave_reserved: Area the rings replace; ordinary fills skip it.
         wave_floor: Area forced solid for the floor layers above a wave band.
         wave_fallback: Overhang area the waves could not cover here.
+        move: For a balanced part (ADR-0030): from where the layer is planned to where
+            it is printed. Everything above is in the coordinates it is planned in.
+        widths: For a balanced part: how wide the sparse infill is, in the same.
     """
 
     solid: Solid
@@ -569,6 +694,8 @@ class _Job:
     wave_fallback: Region | None = None
     support: SupportLayer | None = None
     brim: list[waves.WaveLine] = dataclasses.field(default_factory=list)
+    move: BedMove | None = None
+    widths: WidthField | None = None
 
 
 def _modifier_bodies(plate: Plate) -> list[Body]:
@@ -593,10 +720,12 @@ def _cut_modifiers(jobs: list[_Job], modifiers: list[Body], settings: SliceSetti
     Raises:
         SliceError: If a modifier isn't a closed solid.
     """
-    solids = [_solid([body]) for body in modifiers]
+    solids: dict[int, list[Solid]] = {}  # by move: a balanced part is planned elsewhere
     clipped: dict[tuple[int, int], Solid] = {}
     for job in jobs:
-        for k, (body, volume) in enumerate(zip(modifiers, solids, strict=True)):
+        if id(job.move) not in solids:
+            solids[id(job.move)] = [_solid([_seen_from_home(b, job.move)]) for b in modifiers]
+        for k, (body, volume) in enumerate(zip(modifiers, solids[id(job.move)], strict=True)):
             key = (id(job.solid), k)
             if key not in clipped:
                 clipped[key] = job.solid.intersection(volume)
@@ -862,10 +991,11 @@ def _plan_brim(
     material = Region.empty()
     for job in first:
         if job.outline is not None and not job.outline.is_empty:
-            parts = _add(parts, job.outline)
-            material = _add(material, job.outline)
+            outline = job.outline.moved(job.move)
+            parts = _add(parts, outline)
+            material = _add(material, outline)
         if job.support is not None:
-            material = _add(material, job.support.area)
+            material = _add(material, job.support.area.moved(job.move))
     if parts.is_empty:
         return
     bed = None
@@ -883,7 +1013,7 @@ def _plan_brim(
                 )
             ]
         )
-    jobs[0].brim = brim_lines(
+    lines = brim_lines(
         parts,
         material.offset(settings.brim_object_gap_mm),
         width_mm=settings.brim_width_mm,
@@ -892,6 +1022,10 @@ def _plan_brim(
         ears=settings.brim_type == "ears",
         bed=bed,
     )
+    move = jobs[0].move
+    if move is not None:
+        lines = [dataclasses.replace(line, points=move.undo(line.points)) for line in lines]
+    jobs[0].brim = lines
 
 
 BRIM_BED_MARGIN_MM: Final = 0.5
@@ -904,7 +1038,7 @@ def _plan_field_supports(
     main: list[_Job],
     settings: SliceSettings,
     stop: Callable[[], None] | None = None,
-) -> tuple[float, bool]:
+) -> tuple[float, bool, Solid]:
     """Supports for an anchored part, cut with the part's own layers (ADR-0019).
 
     Args:
@@ -917,7 +1051,8 @@ def _plan_field_supports(
 
     Returns:
         (support footprint dropped because it would stand on the part, mm2;
-        False when supports could not be built for this part, so the UI warns).
+        False when supports could not be built for this part, so the UI warns;
+        the body the supports were cut from, empty if there are none).
 
     Context:
         "The layer field everywhere" (owner, 2026-12-12). The support solid is
@@ -937,8 +1072,8 @@ def _plan_field_supports(
     if settings.support_pattern not in ("grid", "fin"):
         if len(overhang_triangles(part, settings.support_threshold_angle_deg)):
             log.warning("tree supports on parts with anchors are not built yet (ADR-0019)")
-            return 0.0, False
-        return 0.0, True
+            return 0.0, False, Solid.union([])
+        return 0.0, True, Solid.union([])
     done = True
     if (
         stack is not None
@@ -957,7 +1092,7 @@ def _plan_field_supports(
     else:
         built = grid_support_solid(part, settings.support_threshold_angle_deg)
     if built.solid.is_empty:
-        return built.blocked_mm2, done
+        return built.blocked_mm2, done, built.solid
     zone = built.solid
     if stack is not None:
         bottom, top = stack.zone_range
@@ -974,7 +1109,7 @@ def _plan_field_supports(
             )
     except SliceError as exc:
         log.warning("supports for an anchored part skipped: %s", exc)
-        return built.blocked_mm2, False
+        return built.blocked_mm2, False, Solid.union([])
     outlines = [job.outline if job.outline is not None else Region.empty() for job in main]
     layers = layers_from_cuts(
         cuts,
@@ -991,7 +1126,7 @@ def _plan_field_supports(
         job.support = dataclasses.replace(layer, hollow=True) if fins and layer else layer
     if fins and settings.fin_foot_mm > 0.0:
         _fin_feet(main, settings)
-    return built.blocked_mm2, done
+    return built.blocked_mm2, done, built.solid
 
 
 def _fin_feet(main: list[_Job], settings: SliceSettings) -> None:
@@ -1258,6 +1393,14 @@ def _plan_job(
     builder: ToolpathBuilder, job: _Job, settings: SliceSettings, *, label: float
 ) -> None:
     """Plan one cut layer's paths (see ``slice_plate``)."""
+    with builder.moved(job.move):
+        _plan_job_at_home(builder, job, settings, label)
+
+
+def _plan_job_at_home(
+    builder: ToolpathBuilder, job: _Job, settings: SliceSettings, label: float
+) -> None:
+    """``_plan_job`` in the coordinates the layer is planned in."""
     layer = job.layer
     outline = job.outline if job.outline is not None else Region.empty()
     first = layer.index == 0
@@ -1305,6 +1448,7 @@ def _plan_job(
         wave_lines=job.wave_lines,
         wave_reserved=job.wave_reserved,
         support=job.support,
+        widths=job.widths,
     )
 
 
@@ -1605,6 +1749,7 @@ def _plan_layer(
     wave_lines: list[waves.WaveLine] | None = None,
     wave_reserved: Region | None = None,
     support: SupportLayer | None = None,
+    widths: WidthField | None = None,
 ) -> None:
     """Add one layer's walls and fill to ``builder`` (see ``slice_plate``).
 
@@ -1616,7 +1761,8 @@ def _plan_layer(
     sparse infill's base direction, which doesn't (rectilinear turns by ``index``
     itself). None uses ``angle``. ``wave_lines`` are wave rings to print before the
     fill, and ``wave_reserved`` is the area they replace (ADR-0014). ``support``
-    prints first, before any part geometry on the layer (ADR-0015).
+    prints first, before any part geometry on the layer (ADR-0015). ``widths`` makes the
+    sparse infill lines wider and narrower along their way (ADR-0030).
     """
     if support is not None:
         _emit_support(builder, support, lift, settings, label, z_of, width, index)
@@ -1742,11 +1888,15 @@ def _plan_layer(
             hidden = _hidden_hops(fill_inner, lifted, feature, settings)
             for (points, heights), stays_inside in zip(lifted, hidden, strict=True):
                 _travel(builder, points[0], settings, label, z_of, hidden=stays_inside)
+                bead, widest = np.asarray(width), width
+                if widths is not None and feature == Feature.SPARSE_INFILL:
+                    points, heights, bead = vary_width(points, heights, width, widths)
+                    widest = float(bead.max())
                 builder.extrude(
                     points,
-                    width=width,
+                    width=bead,
                     height=heights,
-                    feed=_feed(speed, width, float(heights.max()), settings),
+                    feed=_feed(speed, widest, float(heights.max()), settings),
                     feature=feature,
                     layer=label,
                 )

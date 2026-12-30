@@ -130,7 +130,7 @@ class _Slicer:
         gate = self.block.get(ids[0])
         if gate is not None:
             gate.wait(30)
-        if cancel is not None and cancel.is_set():
+        if cancel is not None and cancel():
             return window_module.SLICE_STOPPED
         if ids[0] in self.refuse:
             return self.refuse[ids[0]]

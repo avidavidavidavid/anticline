@@ -19,16 +19,24 @@ Context:
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from anticline.balance.part import out_of_date
 from anticline.machine.config import MachineConfig
 from anticline.model.project import Plate
 from anticline.post.bambu import GcodeResult, PostSettings, generate_gcode, write_gcode_file
 from anticline.sim.collision import check_print, machine_cone
-from anticline.slicing.planner import SliceCancelled, SliceResult, SliceSettings, slice_plate
+from anticline.slicing.planner import (
+    SliceCancelled,
+    SliceResult,
+    SliceSettings,
+    printable_bodies,
+    slice_plate,
+)
 from anticline.toolpath.ir import Toolpath
 from anticline.toolpath.safety import SafetyReport
 
@@ -97,20 +105,30 @@ def slice_and_check(
             (the gate is skipped then).
     """
     limits = machine_limits(machine)
+    settings = settings.with_machine_limits(limits.min_layer_mm)
     result = slice_plate(
         plate,
-        settings.with_machine_limits(limits.min_layer_mm),
+        settings,
         slope_limit_deg=limits.slope_limit_deg,
         bed_mm=limits.bed_mm,
         cancel=cancel,
     )
     if cancel is not None and cancel():
         raise SliceCancelled
+    old = []
+    for body in printable_bodies(plate):
+        if cancel is not None and cancel():
+            raise SliceCancelled
+        if body.name in result.skipped_parts or body.name in result.lost_balance:
+            continue
+        if out_of_date(plate, body, settings):
+            old.append(body.name)
+    result = dataclasses.replace(result, old_balance=tuple(old))
     return result, check_print(result.toolpath, machine)
 
 
 MAX_NAMED_PARTS: Final = 5
-"""How many left-out parts a warning names before it only counts the rest."""
+"""How many parts a warning names before it only counts the rest."""
 
 
 def skipped_parts_message(names: Sequence[str]) -> str:
@@ -130,11 +148,46 @@ def skipped_parts_message(names: Sequence[str]) -> str:
     """
     if not names:
         return ""
+    count = "1 part is" if len(names) == 1 else f"{len(names)} parts are"
+    return f"{count} not fully on the bed and won't be printed: {_named(names)}"
+
+
+def balance_message(result: SliceResult) -> str:
+    """The warning for balanced parts that may not be balanced any more (ADR-0030).
+
+    Context:
+        A balance is never worked out again without being asked, because that changes the
+        part. So the app and the command line both say when one is out of date. The names
+        come from files, as in ``skipped_parts_message``.
+
+    Returns:
+        One or two sentences, or "" if there is nothing to say.
+    """
+    lines = []
+    if result.lost_balance:
+        lines.append(
+            "Tilted, scaled or lifted after balancing, so not balanced any more: "
+            f"{_named(result.lost_balance)}."
+        )
+    if result.old_balance:
+        lines.append(
+            "Balanced with other settings or another shape, so balance it again: "
+            f"{_named(result.old_balance)}."
+        )
+    return " ".join(lines)
+
+
+def slice_warnings(result: SliceResult) -> list[str]:
+    """Everything a slice has to tell the user, one message each; empty if all is well."""
+    return [m for m in (skipped_parts_message(result.skipped_parts), balance_message(result)) if m]
+
+
+def _named(names: Sequence[str]) -> str:
+    """The first ``MAX_NAMED_PARTS`` names and how many more there are."""
     named = ", ".join(names[:MAX_NAMED_PARTS])
     if len(names) > MAX_NAMED_PARTS:
         named += f" and {len(names) - MAX_NAMED_PARTS} more"
-    count = "1 part is" if len(names) == 1 else f"{len(names)} parts are"
-    return f"{count} not fully on the bed and won't be printed: {named}"
+    return named
 
 
 def plate_gcode_path(path: Path, index: int, count: int) -> Path:
