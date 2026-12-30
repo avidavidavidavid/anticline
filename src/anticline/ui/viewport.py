@@ -19,6 +19,7 @@ Context:
 
 from __future__ import annotations
 
+import itertools
 import math
 import os
 import time
@@ -169,16 +170,18 @@ ESTIMATE_PAD_PX: Final = 9.0
 """Space between the estimate box's border and its text, px."""
 VIOLATION_COLOR: Final = (1.0, 0.15, 0.15)
 VIOLATION_SIZE_PX: Final = 9.0
+"""Unsafe spots in Preview (S10): bright red dots, drawn over the toolpath."""
 CENTER_SIZE_PX: Final = 20.0
 """Size of a part's center-of-mass mark, logical px; the whole plate's is larger."""
 PLATE_CENTER_SIZE_PX: Final = 32.0
+BODY_ROOM_MM: Final = 15.0
+"""Space around a part that is looked at alone (``frame_body``)."""
 CENTER_COLOR: Final = (1.0, 1.0, 1.0)
 """The light quarters of a part's mark."""
 PLATE_CENTER_COLOR: Final = (0.25, 0.65, 1.0)
 """The same for the whole plate: blue, so it isn't taken for a part's (owner, 2026-12-30)."""
 CENTER_LINE_COLOR: Final = (1.0, 0.75, 0.2, 0.9)
 """The line from a center of mass straight down to the bed."""
-"""Unsafe spots in Preview (S10): bright red dots, drawn over the toolpath."""
 WARMUP_POSITION: Final = (0.0, 0.0, -100_000.0)
 """Where the print head is drawn while warming up: far outside any view, mm."""
 TOOLHEAD_COLOR: Final = (0.72, 0.78, 0.86)
@@ -289,6 +292,18 @@ def center_of_mass_symbol(
     image[..., :3] = np.rint(255.0 * (0.06 + (np.asarray(color) - 0.06) * light))
     image[..., 3] = np.rint(255.0 * np.clip(outer - radius + 0.5, 0.0, 1.0))
     return image
+
+
+def _center_points(
+    points: NDArray[np.float64], size_px: float, color: tuple[float, float, float]
+) -> Any:
+    """Center of mass marks at ``points`` (n, 3), drawn over everything."""
+    sprite = gfx.Texture(center_of_mass_symbol(color=color), dim=2)
+    return gfx.Points(
+        gfx.Geometry(positions=points.astype(np.float32)),
+        gfx.PointsSpriteMaterial(sprite=sprite, size=size_px, depth_test=False),
+        render_order=6,
+    )
 
 
 def segment_count(toolpath: Toolpath) -> int:
@@ -810,15 +825,15 @@ def framing_camera(
     half_view: tuple[float, float],
     covered: float = 0.0,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Where the camera has to be to show a rectangle on the bed plane, as large as fits.
+    """Where the camera has to be to show a rectangle on the bed or a box, as large as fits.
 
     Context:
         Several plates don't fit in the default view, and the settings panel floats over
         the left part of the canvas (ADR-0027).
 
     Args:
-        low: The rectangle's front-left corner (x, y), mm.
-        high: Its back-right corner (x, y), mm.
+        low: The rectangle's front-left corner (x, y), mm, or a box's lowest one (x, y, z).
+        high: Its back-right corner (x, y), mm, or the box's highest one (x, y, z).
         half_view: Half the view's width and height at distance 1 from the camera.
         covered: The share of the view's width that is hidden on the left; at most
             ``MAX_COVERED_SHARE`` is taken into account.
@@ -827,7 +842,7 @@ def framing_camera(
         The eye and the point it looks at, (3,) float64 mm each, in the default direction.
 
     Algorithm:
-        Seen from the rectangle's middle, a corner lies (r, u, a) to the right, up and
+        Seen from the middle, a corner lies (r, u, a) to the right, up and
         ahead. The camera looks at the middle from distance d, then steps
         ``covered * w * d`` to the left (w, h: ``half_view``), which moves the middle to
         the centre of the free part. The corner is then at
@@ -835,14 +850,16 @@ def framing_camera(
         ``u / (h * (d + a))`` up. Both have to stay within the free part's share, which
         gives the smallest d for each corner and side; the largest of them is used.
     """
-    middle = np.array([*(low + high) / 2.0, 0.0])
+    if len(low) == 2:
+        low, high = np.append(low, 0.0), np.append(high, 0.0)
+    middle = (low + high) / 2.0
     x, y, z = middle
     ahead = middle - np.array(default_camera_eye((x, y, z)))
     ahead /= np.linalg.norm(ahead)
     right = np.cross(ahead, (0.0, 0.0, 1.0))
     right /= np.linalg.norm(right)
     covered = min(max(covered, 0.0), MAX_COVERED_SHARE)
-    corners = np.array([[a, b, 0.0] for a in (low[0], high[0]) for b in (low[1], high[1])])
+    corners = np.array(list(itertools.product(*zip(low, high, strict=True))))
     r, u, a = np.array([right, np.cross(right, ahead), ahead]) @ (corners - middle).T
     across, upward = r / half_view[0], u / half_view[1]
     free = (1.0 - covered) * FRAMED_SHARE  # half the width the corners may use
@@ -1113,6 +1130,7 @@ class Viewport:
         self._other_drawings: dict[int, ToolpathDrawing] = {}
         self._violation_points: Any = None
         self._center_marks: Any = None  # centers of mass in Preview (set_centers)
+        self._axis_marks: Any = None  # the axis of the part being balanced (set_axis)
         # The print head and its clearance cone (S6): a group whose origin is the
         # nozzle tip, moved to the "Show up to" point in Preview.
         self._toolhead_group: Any = gfx.Group()
@@ -1400,6 +1418,32 @@ class Viewport:
         fronts = np.array([layout.offset(i, active) for i in range(layout.count)])
         low, high = fronts.min(axis=0), fronts.max(axis=0) + np.array(layout.size_mm)
         low[1] -= PLATE_LABEL_OFFSET_MM  # the label lies in front of the bed
+        self._frame(low, high, covered_px)
+
+    def frame_body(self, body: Body, covered_px: float = 0.0) -> None:
+        """Look at one body, from the default direction, with some room around it.
+
+        Args:
+            body: Which one; it has to be on the active plate.
+            covered_px: As for ``frame_plates``.
+        """
+        low, high = body.world_bounds()
+        self._frame(low - BODY_ROOM_MM, high + BODY_ROOM_MM, covered_px)
+
+    @property
+    def camera_state(self) -> dict[str, Any]:
+        """Where the camera is, for ``restore_camera``."""
+        state: dict[str, Any] = self._camera.get_state()
+        return state
+
+    def restore_camera(self, state: dict[str, Any]) -> None:
+        """Go back to where the camera was."""
+        self._camera.set_state(state)
+
+    def _frame(
+        self, low: NDArray[np.float64], high: NDArray[np.float64], covered_px: float
+    ) -> None:
+        """Look at a rectangle on the bed or at a box (``framing_camera``)."""
         width, height = self._canvas.get_logical_size()
         self._camera.aspect = max(width, 1) / max(height, 1)
         projection = np.asarray(self._camera.projection_matrix, dtype=np.float64)
@@ -1719,6 +1763,40 @@ class Viewport:
         )
         self._toolpath_group.add(self._violation_points)
 
+    def set_axis(
+        self,
+        line: NDArray[np.float64] | None,
+        center: NDArray[np.float64] | None = None,
+    ) -> None:
+        """Show the axis a part spins about, and where its center of mass is.
+
+        Context:
+            The view for balancing one part (ADR-0030). Both are drawn over the part,
+            because they are inside it.
+
+        Args:
+            line: The two ends of the axis, mm, bed coordinates (2, 3); None shows nothing.
+            center: The center of mass, (3,), or None while it isn't known.
+        """
+        if self._axis_marks is not None:
+            self._scene.remove(self._axis_marks)
+            self._axis_marks = None
+        if line is None:
+            return
+        group = gfx.Group()
+        group.add(
+            gfx.Line(
+                gfx.Geometry(positions=np.asarray(line, dtype=np.float32)),
+                gfx.LineMaterial(thickness=2.5, color=self._t.accent, depth_test=False),
+                render_order=5,
+            )
+        )
+        if center is not None:
+            point = np.asarray(center, dtype=np.float64).reshape(1, 3)
+            group.add(_center_points(point, PLATE_CENTER_SIZE_PX, CENTER_COLOR))
+        self._axis_marks = group
+        self._scene.add(group)
+
     def set_centers(
         self, parts: NDArray[np.float64], plate: NDArray[np.float64] | None = None
     ) -> None:
@@ -1756,14 +1834,7 @@ class Viewport:
             )
         )
         for marks, size, color in sets:
-            sprite = gfx.Texture(center_of_mass_symbol(color=color), dim=2)
-            group.add(
-                gfx.Points(
-                    gfx.Geometry(positions=marks.astype(np.float32)),
-                    gfx.PointsSpriteMaterial(sprite=sprite, size=size, depth_test=False),
-                    render_order=6,
-                )
-            )
+            group.add(_center_points(marks, size, color))
         self._center_marks = group
         self._toolpath_group.add(group)
 

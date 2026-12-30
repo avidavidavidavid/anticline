@@ -2259,6 +2259,8 @@ def _with_fake_slice(win: window_module.MainWindow) -> Any:
         support_skipped_curved=False,
         support_blocked_mm2=0.0,
         skipped_parts=(),
+        lost_balance=(),
+        old_balance=(),
     )
     win._slices = [window_module.PlateSlice(win.project.plate.bodies, cast(Any, result))]
     win._show_slice()

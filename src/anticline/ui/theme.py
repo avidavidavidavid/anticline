@@ -95,6 +95,7 @@ QFrame#PrinterCard {{ background: {t.surface}; border: 1px solid {t.border};
 QFrame#PrinterCard QLineEdit {{ background: {t.bg}; }}
 QPushButton#CardButton {{ background: {t.accent}; color: {t.accent_text}; border: 0;
     border-radius: {t.radius}px; padding: 0 16px; min-height: 30px; font-weight: 600; }}
+QPushButton#CardButton:disabled {{ background: {t.border}; color: {t.text_dim}; }}
 QLabel#AppName {{ font-weight: 600; font-size: 14px; }}
 QToolButton#CompactTabs {{ background: transparent; border: 0; border-bottom: 2px solid {t.accent};
     color: {t.text}; font-weight: 600; padding: 0 26px 0 14px; min-height: 42px; }}

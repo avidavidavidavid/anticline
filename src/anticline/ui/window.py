@@ -27,6 +27,8 @@ from numpy.typing import NDArray
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from anticline.balance.mass import Mass, part_masses, total_mass
+from anticline.balance.part import Balanced
+from anticline.balance.spin import Spin
 from anticline.core.debuglog import REPORT_FOLDER, current_ring
 from anticline.core.paths import local_data_dir, user_data_dir
 from anticline.core.session_dir import SessionDir
@@ -95,8 +97,8 @@ from anticline.pipeline import (
     export_gcode_file,
     machine_limits,
     plate_gcode_path,
-    skipped_parts_message,
     slice_and_check,
+    slice_warnings,
 )
 from anticline.post.bambu import (
     GcodeResult,
@@ -139,6 +141,7 @@ from anticline.slicing.planner import (
 from anticline.toolpath.flow import flow_summary, summary_lines
 from anticline.toolpath.ir import Toolpath
 from anticline.toolpath.safety import SafetyReport
+from anticline.ui.balance_view import BalancePanel, BalanceView, Host, Inputs, Work
 from anticline.ui.bug_report import BugReportDialog, open_folder
 from anticline.ui.confetti import animations_enabled
 from anticline.ui.context_menu import Entry, show_menu
@@ -181,6 +184,8 @@ from anticline.ui.widgets import NoWheelComboBox
 log = logging.getLogger(__name__)
 
 MIN_WINDOW_W: Final = 720
+NOT_WHILE_BALANCING: Final = frozenset({"Delete", "Ctrl+C", "Ctrl+V", "Ctrl+D", "Ctrl+A"})
+"""Shortcuts for parts that do nothing in the view for balancing one (``ui.balance_view``)."""
 CELEBRATED_KEY: Final = "celebrated_first_nonplanar_slice"
 """Preferences ``extensions`` key: the first-non-planar-slice confetti has run."""
 MIN_WINDOW_H: Final = 480
@@ -295,7 +300,7 @@ def _slice_and_check(
     plate: Plate,
     settings: SliceSettings,
     machine: MachineConfig,
-    cancel: threading.Event | None = None,
+    cancel: Callable[[], bool] | None = None,
 ) -> tuple[SliceResult, SafetyReport] | str:
     """Slice, then run the export gate (bounds and collisions), on the background thread.
 
@@ -304,16 +309,15 @@ def _slice_and_check(
         the toolhead's slope limit (S6) bounds the anchors (S15), parts off the bed
         are left out (``_sliced`` warns about them), and t_min respects the printer's
         minimum (PLAN §2.1).
-        Setting ``cancel`` stops slicing between layers and returns ``SLICE_STOPPED``.
+        Once ``cancel()`` is true, slicing stops between layers and this returns
+        ``SLICE_STOPPED``.
 
     Returns:
         (slice, gate report), or a readable message (control characters removed,
         at most 500 characters) if the plate can't be sliced.
     """
     try:
-        return slice_and_check(
-            plate, settings, machine, cancel.is_set if cancel is not None else None
-        )
+        return slice_and_check(plate, settings, machine, cancel)
     except SliceCancelled:
         return SLICE_STOPPED
     except SliceError as exc:
@@ -611,8 +615,8 @@ class MainWindow(QtWidgets.QMainWindow):
         prepare_layout.addWidget(self.viewport.widget)
         self.pages.addWidget(prepare)
         # Preview shares the Prepare page: one canvas, switched to toolpath lines
-        # (ADR-0003 allows a single screen-present canvas).
-        self._page_index = {"Prepare": 0, "Preview": 0}
+        # (ADR-0003 allows a single screen-present canvas). So does balancing a part.
+        self._page_index = {"Prepare": 0, "Preview": 0, "Balance": 0}
         self._workspace = "Prepare"
         self._slices: list[PlateSlice] = []  # every plate keeps its own (ADR-0027)
         self._shown: PlateSlice | None = None  # the active plate's, which Preview is about
@@ -701,6 +705,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.viewport.on_stop = self._stop_slicing
         self.tracker.add_follower(tb)
         self._build_preview_bar(tokens)
+        self._build_balance(tokens)
         self._build_sections()
         self.top_bar.workspace_changed.connect(self.show_workspace)
         for key, view in VIEW_SHORTCUTS.items():
@@ -727,7 +732,9 @@ class MainWindow(QtWidgets.QMainWindow):
             ("Ctrl+Shift+S", self.save_project_as),
         ]
         for key, action in editing:
-            QtGui.QShortcut(QtGui.QKeySequence(key), self).activated.connect(action)
+            QtGui.QShortcut(QtGui.QKeySequence(key), self).activated.connect(
+                lambda k=key, act=action: self._shortcut(k, act)
+            )
         buttons = self.top_bar.file_buttons
         buttons["undo"].clicked.connect(self.undo)
         buttons["redo"].clicked.connect(self.redo)
@@ -1076,6 +1083,9 @@ class MainWindow(QtWidgets.QMainWindow):
     def refresh_project(self) -> None:
         """Push the current project and selection into the viewport, list and card."""
         project = self.project
+        if self._workspace == "Balance" and self.balance.part is None:
+            self.show_workspace("Prepare")  # the part is gone; refreshes too
+            return
         plates = [plate.bodies for plate in project.plates]
         # An edit of a plate that is being sliced, or waits for it, makes that pointless.
         run = [] if self._slicing is None else [self._slicing, *self._slice_queue]
@@ -1134,6 +1144,8 @@ class MainWindow(QtWidgets.QMainWindow):
             )
         if stopped:
             self.viewport.set_info([f"{SLICE_STOPPED} The plate changed."])
+        if self._workspace == "Balance":
+            self._show_one_part()
 
     def commit(self, project: Project) -> None:
         """Make ``project`` current (recorded for undo) and redraw.
@@ -1394,8 +1406,19 @@ class MainWindow(QtWidgets.QMainWindow):
         job.add_done_callback(ended)
         return True
 
+    def _shortcut(self, key: str, action: Callable[[], object]) -> None:
+        """Run an editing shortcut, unless it makes no sense in the view for balancing."""
+        if self._workspace != "Balance" or key not in NOT_WHILE_BALANCING:
+            action()
+
     def _escape(self) -> None:
-        """Esc: leave lay flat or anchor picking, stop a slice or opening a project."""
+        """Esc: leave lay flat or anchor picking, stop a slice or opening a project.
+
+        While a part is being balanced it stops that first, then leaves the view.
+        """
+        if self._workspace == "Balance" and self._slicing is None:
+            self.show_workspace("Prepare")
+            return
         self.arm_lay_flat(False)
         self.arm_anchor_face(False)
         self._stop_slicing()
@@ -1821,6 +1844,9 @@ class MainWindow(QtWidgets.QMainWindow):
         and Shift+click on empty space leaves the selection alone. A selection is on one
         plate, so a part on another plate is selected alone.
         """
+        if self._workspace == "Balance":
+            self.balance.picked(body_id, triangle)
+            return
         if self._anchor_armed or self._lay_flat_armed:
             self._picked(body_id, triangle)
             return
@@ -1837,6 +1863,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._set_selection([b.id for b in self.project.plate.bodies])
 
     def _picked(self, body_id: str | None, triangle: int | None) -> None:
+        if self._workspace == "Balance":
+            self.balance.picked(body_id, triangle)
+            return
         if self._anchor_armed:
             # Anchor face: a click on a face toggles it; a click on nothing ends.
             if body_id is None or triangle is None:
@@ -1912,8 +1941,11 @@ class MainWindow(QtWidgets.QMainWindow):
         if body_id not in self.selected_ids:
             self.select(body_id)
         entries: list[Entry | None] = []
-        if len(self.selected_ids) == 1 and triangle is not None:
+        single = self.project.body(body_id) if len(self.selected_ids) == 1 else None
+        if single is not None and triangle is not None:
             entries += self._face_entries(body_id, triangle)
+        if single is not None and single.role is Role.PART and single.kind is BodyKind.SOLID:
+            entries.append(Entry("Balance…", lambda: self.balance_part(body_id, triangle)))
         entries += [
             Entry("Drop to plate", self._drop_selected),
             None,
@@ -1937,6 +1969,89 @@ class MainWindow(QtWidgets.QMainWindow):
             text = "Unmark this anchor face" if marked else "Mark this face as an anchor"
             entries.append(Entry(text, lambda: self._toggle_anchor(body_id, triangle)))
         return entries
+
+    # ------------------------------------------------------------------ balancing (ADR-0030)
+    def _build_balance(self, tokens: Tokens) -> None:
+        """The panel for balancing one part, in place of the settings while that is open."""
+        self.balance_window = FloatingPanel(self, self.viewport.widget, tokens)
+        self.balance_panel = BalancePanel()
+        self.balance_section = self.balance_window.add_section(
+            PanelSection("Balance", self.balance_panel)
+        )
+        self.tracker.add_follower(self.balance_window, ("Balance",))
+        self.balance = BalanceView(
+            self.balance_panel,
+            Host(
+                plate=lambda: self.project.plate,
+                inputs=self._balance_inputs,
+                busy=lambda: self._job is not None,
+                run=self._run_balancing,
+                keep=lambda body: self.commit(self.project.edit_body(body.id, lambda _old: body)),
+                leave=lambda: self.show_workspace("Prepare"),
+                show_axis=lambda ends, center: self.viewport.set_axis(ends, center),
+                refit=self.balance_window.refit,
+            ),
+        )
+        self._camera_before: dict[str, Any] | None = None
+        """Where the camera was before the view for balancing was opened."""
+
+    def balance_part(self, body_id: str, triangle: int | None = None) -> None:
+        """Open the view for balancing a part ("Balance…" in the right-click menu).
+
+        Args:
+            body_id: The part; it is on the active plate, since a right click selects it.
+            triangle: The triangle under the pointer. On a round face, its center line is
+                the first choice for the axis.
+        """
+        self._camera_before = self.viewport.camera_state
+        body = self.project.body(body_id)
+        self.balance_section.set_summary(clean_text(body.name, 40))
+        self.balance.part_id = body_id
+        self.show_workspace("Balance")
+        self.viewport.frame_body(body, VIEWPORT_INSET + self.balance_window.width())
+        self.balance.open(body, triangle)
+
+    def _balance_inputs(self) -> Inputs | str:
+        """What slicing a part needs from the settings and the printer, or a message."""
+        values, machine = self.session.resolved().values, self._current_machine()
+        try:
+            settings, post = SliceSettings.from_values(values), PostSettings.from_values(values)
+        except (KeyError, TypeError, ValueError) as exc:
+            return f"The settings can't be used for slicing: {exc}"
+        limits = machine_limits(machine)
+        return Inputs(
+            settings.with_machine_limits(limits.min_layer_mm),
+            machine.toolheads[0].nozzle_diameter_mm,
+            limits.slope_limit_deg,
+            post.filament_density_g_cm3 * post.flow_ratio / 1000.0,
+        )
+
+    def _run_balancing(
+        self, work: Work, done: Callable[[Balanced | Spin | str], None], message: str
+    ) -> bool:
+        """Slice one part in the background; it can be stopped like slicing a plate."""
+
+        def job(stop: Callable[[], bool]) -> Balanced | Spin | str:
+            try:
+                return work(stop)
+            except SliceCancelled:
+                return SLICE_STOPPED
+
+        def finished(outcome: Balanced | Spin | str) -> None:
+            done(outcome)
+            self._show_card(self.selected_id)
+
+        return self._start_slicing(job, finished, message, self.project.plate.bodies)
+
+    def _show_one_part(self) -> None:
+        """Only the part that is being balanced, on an otherwise empty plate."""
+        body = self.balance.part
+        if body is None:
+            return
+        self.viewport.set_plates([self._plate_labels()[self.project.active]])
+        self.viewport.set_bodies([body], None, None, {})
+        self.viewport.set_handles(None)
+        self.balance.refresh()
 
     # ------------------------------------------------------------------ placement
     def set_scope(self, scope: str) -> None:
@@ -2067,6 +2182,9 @@ class MainWindow(QtWidgets.QMainWindow):
             (``HOVER_INTERVAL_S``); the region is recomputed only when the hovered
             triangle, the body's mesh or placement, or the limit changes.
         """
+        if self._workspace == "Balance":
+            self._hovered_round(body_id, triangle)
+            return
         if not self._anchor_armed or body_id is None or triangle is None:
             self._clear_anchor_preview()
             return
@@ -2091,6 +2209,17 @@ class MainWindow(QtWidgets.QMainWindow):
         region = anchor_region(body, triangle, max_slope_deg=limit)
         self._anchor_preview = (key, region)
         self.viewport.set_anchor_preview(body_id, region)
+
+    def _hovered_round(self, body_id: str | None, triangle: int | None) -> None:
+        """While a part is balanced: tint the round face that a click would take the axis of."""
+        body = self.balance.part
+        found = None
+        if body is not None and body_id == body.id and triangle is not None:
+            found = self.balance.cylinder(body, triangle)
+        if found is None:
+            self.viewport.set_anchor_preview(None, None)
+        else:
+            self.viewport.set_anchor_preview(body_id, found.region)
 
     def _clear_anchor_preview(self) -> None:
         """Remove the anchor-face hover preview, if one is shown."""
@@ -2233,6 +2362,9 @@ class MainWindow(QtWidgets.QMainWindow):
     def _show_card(self, body_id: str | None) -> None:
         if self._workspace == "Preview":
             self.viewport.set_info(self._preview_card())  # slice numbers, not parts
+            return
+        if self._workspace == "Balance":  # its panel has the numbers
+            self.viewport.set_info([self._progress] if self._slicing is not None else None)
             return
         if body_id is None:
             self.viewport.set_info([self._progress] if self._slicing is not None else None)
@@ -2447,11 +2579,18 @@ class MainWindow(QtWidgets.QMainWindow):
         """Switch the main area to Prepare, Preview or Printers.
 
         Preview reuses the Prepare page's canvas in preview mode: toolpath lines
-        instead of parts, the "show up to" bar instead of the panel and toolbar.
+        instead of parts, the "show up to" bar instead of the panel and toolbar. The view
+        for balancing one part ("Balance") is a side room of Prepare without its own tab.
         """
+        leaving = self._workspace == "Balance" and name != "Balance"
+        if leaving:
+            if self._slicing is not None:
+                self._let_go_of_slice()
+            self.balance.close()
+            self.viewport.set_anchor_preview(None, None)
         self._workspace = name
         self.pages.setCurrentIndex(self._page_index[name])
-        self.top_bar.set_workspace(name)
+        self.top_bar.set_workspace("Prepare" if name == "Balance" else name)
         self.tracker.set_workspace(name)
         self.viewport.set_preview(name == "Preview")
         if name == "Preview":
@@ -2461,6 +2600,9 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self.printer_page.leave()
         self.refresh_project()
+        if leaving and self._camera_before is not None:
+            self.viewport.restore_camera(self._camera_before)
+            self._camera_before = None
 
     # ------------------------------------------------------------------ slicing (S7, S8-lite)
     def _build_preview_bar(self, tokens: Tokens) -> None:
@@ -2731,20 +2873,17 @@ class MainWindow(QtWidgets.QMainWindow):
             post = None  # no estimate box; slicing itself doesn't need these settings
         machine = self._current_machine()
         started = time.perf_counter()
-        # The job's own cancel event: "[stop slicing]" sets it (_stop_slicing).
-        cancel = threading.Event()
-        previous, self._ending_slice = self._ending_slice, None
 
-        def job() -> tuple[SliceResult, SafetyReport, PrintEstimate | None] | str:
-            if previous is not None:  # a stopped slice that hasn't noticed yet
-                concurrent.futures.wait([previous])
-            outcome = _slice_and_check(project.plate, settings, machine, cancel)
+        def job(
+            stop: Callable[[], bool],
+        ) -> tuple[SliceResult, SafetyReport, PrintEstimate | None] | str:
+            outcome = _slice_and_check(project.plate, settings, machine, stop)
             if isinstance(outcome, str):
                 return outcome
             return (*outcome, _estimate_safely(outcome[0].toolpath, machine, post))
 
         which = f" plate {index + 1}" if self._slice_all_problems is not None else ""
-        started_job = self._start_job(
+        self._start_slicing(
             job,
             lambda outcome: (
                 self._sliced(
@@ -2754,11 +2893,43 @@ class MainWindow(QtWidgets.QMainWindow):
                 else self._sliced(project, outcome)
             ),
             f"Slicing{which}\u2026",
+            project.plate.bodies,
         )
-        if started_job:
-            self._job_cancel = cancel
-            self._slicing = project.plate.bodies
-            self.viewport.set_stop_link(True)
+
+    def _start_slicing(
+        self,
+        work: Callable[[Callable[[], bool]], Any],
+        done: Callable[[Any], None],
+        message: str,
+        bodies: tuple[Body, ...],
+    ) -> bool:
+        """``_start_job`` for work that slices: it shows the stop link and can be dropped.
+
+        Args:
+            work: Run in the background; it is given "should I stop?".
+            done: As for ``_start_job``. It isn't called if the work was stopped.
+            message: As for ``_start_job``.
+            bodies: The plate it is about: an edit of that plate stops the work.
+
+        Returns:
+            False if another job is running.
+        """
+        # The job's own cancel event: "[stop slicing]" sets it (_stop_slicing).
+        cancel = threading.Event()
+        previous = self._ending_slice
+
+        def job() -> Any:
+            if previous is not None:  # a stopped slice that hasn't noticed yet
+                concurrent.futures.wait([previous])
+            return work(cancel.is_set)
+
+        if not self._start_job(job, done, message):
+            return False
+        self._ending_slice = None
+        self._job_cancel = cancel
+        self._slicing = bodies
+        self.viewport.set_stop_link(True)
+        return True
 
     def _maybe_celebrate(self, project: Project) -> None:
         """Confetti on the first slice with an anchor, once per install (owner, 2026-12-19).
@@ -2905,7 +3076,7 @@ class MainWindow(QtWidgets.QMainWindow):
         return span
 
     def _show_left_out(self) -> None:
-        """Say in the notice strip which parts the slices leave out, on every plate.
+        """Say in the notice strip which parts the slices leave out, or no longer balance.
 
         Not a popup (owner, 2026-12-28). It stays until those slices are gone or the
         user closes it, and comes back only if there is something new to say.
@@ -2914,8 +3085,7 @@ class MainWindow(QtWidgets.QMainWindow):
         lines = []
         for i, plate in enumerate(project.plates):
             sliced = self._slice_of(plate)
-            text = skipped_parts_message(sliced.result.skipped_parts) if sliced is not None else ""
-            if text:
+            for text in slice_warnings(sliced.result) if sliced is not None else ():
                 where = f"{project.plate_label(i)}: " if len(project.plates) > 1 else ""
                 lines.append(clean_text(where + text, 500))
         message = "\n".join(lines)
@@ -2978,7 +3148,7 @@ class MainWindow(QtWidgets.QMainWindow):
             lambda: _export_safely(
                 toolpath, machine, settings, plate, path, AIR_PRINT_LIFT_MM if air else None
             ),
-            lambda outcome: self._exported(path, outcome, air, result.skipped_parts),
+            lambda outcome: self._exported(path, outcome, air, slice_warnings(result)),
             f"Writing {clean_text(path.name, 80)}…",
         )
 
@@ -3122,8 +3292,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 f"{name}: saved {path.name}, {outcome.layer_count} layers, "
                 f"{outcome.filament_g:.1f} g of filament, about {minutes} min"
             )
-            if result.skipped_parts:
-                lines.append(clean_text(skipped_parts_message(result.skipped_parts), 500))
+            lines += [clean_text(message, 500) for message in slice_warnings(result)]
         # Plain text: file and plate names are shown as typed (SEC-011).
         (warn if failed else inform)(self, "Export all plates", "\n\n".join(lines))
 
@@ -3132,22 +3301,22 @@ class MainWindow(QtWidgets.QMainWindow):
         path: Path,
         outcome: GcodeResult | str,
         air: bool = False,
-        skipped: Sequence[str] = (),
+        warnings: Sequence[str] = (),
     ) -> None:
-        """Report how the export went, and which parts aren't in the file."""
+        """Report how the export went, with what the slice warned about."""
         self.refresh_project()
         if isinstance(outcome, str):
             warn(self, "Export G-code", outcome)
             return
         minutes = math.ceil(outcome.estimated_time_s / 60.0)
-        left_out = f"\n\n{clean_text(skipped_parts_message(skipped), 500)}" if skipped else ""
+        told = "".join(f"\n\n{clean_text(message, 500)}" for message in warnings)
         if air:
             inform(
                 self,
                 "Export air-print test",
                 f"Saved {path.name}\nAir-print test: {outcome.layer_count} layers raised "
                 f"{AIR_PRINT_LIFT_MM:g} mm, nothing extruded, bed unheated, about {minutes} min "
-                f"of motion. Unload the filament before running it.{left_out}",
+                f"of motion. Unload the filament before running it.{told}",
             )
             return
         # Plain text: the file name is shown as typed (SEC-011).
@@ -3156,7 +3325,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "Export G-code",
             f"Saved {path.name}\n{outcome.layer_count} layers, "
             f"{outcome.filament_g:.1f} g of filament, about {minutes} min of printing "
-            f"(plus heating, levelling and the purge line).{left_out}",
+            f"(plus heating, levelling and the purge line).{told}",
         )
 
     def _drop_slice(self) -> None:
