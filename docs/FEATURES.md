@@ -266,6 +266,20 @@ Fixed one at a time. Each is tracked in [test-prints/print-quality.md](test-prin
 | ✅ Time and volume estimates shown in the viewport | 2.5 (second) | Owner (2026-12-06): a box at the top right of the viewport. After a slice, Preview shows a bordered box: print time, filament weight and length, and volume, from `estimate_print`, so they match the exported file's header. Time counts the moves only (no heat-up or levelling). Done 2026-12-07 (`2c40f4b`, `828e70b`) |
 | Settings panel stays visible while the main window is resized | After the MVP | Owner hands-on 2026-12-05: resizing the window makes the floating panel disappear. Low priority |
 
+## Balancing parts that spin
+
+Owner (2026-12-30): parts such as spinning weapons of small combat robots have to be balanced. Design agreed the same day, see [PLAN](PLAN.md) and [ADR-0030](adr/0030-balancing-parts-that-spin.md).
+
+| Feature | Phase / stage | Notes |
+|---|---|---|
+| ✅ Center of mass of each part and of the whole plate in Preview | 4 | `anticline.balance.mass`: worked out from the printed lines, so walls and infill count as they are printed; brim and support don't. **Center of mass** in the Preview bar shows the marks, the card lists position and weight. Done 2026-12-30 |
+| Axis from a cylindrical face | 4 | Fitted to the triangles, so it works for STEP and STL. The finder is built (`anticline.balance.axis`, 2026-12-30); clicking a face comes with the Balance view |
+| Right-click menu on a part, with **Balance…** in a view of its own | 4 | Only that part is shown. Offset and wobble before and after |
+| Balance with infill | 4 | Add weight, take weight away, both, or aim for a weight. Proposed: thicker and thinner infill lines first, then split cubes, then extra walls on part of the outline. Turns with the part, is saved with it, and says when it is out of date |
+| Balance by moving a loose hub inside a part | 4 | The overlap is cut from one of the two. No limit on the distance, which is shown |
+| Other ways to set the axis | 4 | Dragged with the gizmo, two points, a face and a point, a face's normal at its center, where two anchor planes meet |
+| Validation print with a known imbalance | 4 | Before anyone relies on the numbers |
+
 ## Phase 4 items still open
 
 Partial anchors (lateral blending), the discontinuous start mode, sharp discontinuities and conical fields are listed under Non-planar (the core).

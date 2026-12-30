@@ -924,6 +924,14 @@ Each stage ends with its exit criteria met, docs updated, a review pass, and sma
 - **Packaging fix:** PyInstaller looks libraries up on the PATH and takes the first copy, whoever it belongs to. An app packaged on the owner's PC got Git's OpenSSL and didn't start; releases, built on GitHub, worked but carried about 50 files of a Java installation. The build now sees only Windows and Python, and stops if anything else gets in.
 - **To do after 2027-01-09:** the pinned `cadquery-ocp-novtk`, `-proxy` and `-stubs` 8.0.1.1.0 were withdrawn on PyPI ("license fixes in newer release"). They still install from the lock. 8.0.1.2.0 came out on 2026-12-26 and is in quarantine until then; vet it and move the pins.
 
+**2026-12-30: balancing parts that spin (owner; branch `feat/center-of-mass`).** Agreed design:
+- **What counts:** the center of mass of what is really printed, from the toolpath. A uniform flow error changes the weight, never the center.
+- **Two numbers about an axis:** the offset of the center of mass, and the wobble (the products of inertia), which appears even without an offset when the weight sits on opposite sides at different heights.
+- **Two ways to balance:** more or less plastic inside the part in the right places (which way is compared in [ADR-0030](adr/0030-balancing-parts-that-spin.md)), and moving a loose hub inside a part, with the overlap cut from one of them. Moving a hub corrects the offset only.
+- **Where:** right-click a part, "Balance…", in a view with only that part, in code areas of its own. The result belongs to the part, is saved in the project and turns with it.
+- **Order:** cubic infill (built, the default since 2026-12-30), center of mass in Preview (built), axis from a cylindrical face, balancing with infill, moving a hub, other ways to set the axis. A small validation print with a known imbalance comes before anyone relies on the numbers.
+- **First finding:** a hole can make its side heavier. With 15 % infill, the walls around the hole weigh more than the infill that is gone.
+
 ### Phase 3+ (post-MVP roadmap, so the reach goals have a home)
 
 The full feature list, with the stage each feature lands in, is in [FEATURES.md](FEATURES.md).
