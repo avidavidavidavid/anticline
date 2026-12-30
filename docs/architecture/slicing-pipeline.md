@@ -75,7 +75,7 @@ flowchart TD
 5. **Wave rings.** `_emit_waves` prints rings before the walls, because the overhang's own wall lands on them ([ADR-0014](../adr/0014-wave-overhangs.md)). On reserved layers the overhang's walls wait for the band above.
 6. **Print walls.** Inner loops first, outer last. Each loop starts at the vertex nearest the nozzle.
 7. **Fills.** `_fills` yields paths for solid, top, bottom, bridge and sparse areas, with modifier density. Solid lines alternate per layer or follow contours on curved layers. Sparse infill keeps one direction, and gets the widths of a balanced part (`slicing.widths.vary_width`).
-8. **Travels.** `_travel` retracts and Z-hops over the highest point of the layer along the path. Short hops on the same layer go straight.
+8. **Travels.** `_travel` retracts and Z-hops over the highest point of the layer along the path. Short hops on the same layer go straight. Parts with anchors and balanced parts are planned one by one, so at the end `travels.clear_other_parts` lifts the travels that would run into another part standing higher.
 
 ## 3. Where supports plug in today
 

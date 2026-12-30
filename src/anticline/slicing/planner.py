@@ -89,6 +89,7 @@ from anticline.slicing.supports import (
     support_gap_layers,
 )
 from anticline.slicing.surface import AnchorSurface
+from anticline.slicing.travels import clear_other_parts
 from anticline.slicing.tree import plan_tree_supports
 from anticline.slicing.widths import vary_width
 from anticline.toolpath.ir import Feature, Toolpath, ToolpathBuilder, bead_area
@@ -423,6 +424,7 @@ def slice_plate(
     jobs: list[_Job] = []
     series: list[tuple[list[_Job], list[bool]]] = []
     groups: list[tuple[str, Solid, list[_Job]]] = []  # what is laid out separately
+    own_series: list[list[_Job]] = []  # the same, with a zone's flat pieces
     volume = 0.0
     stop = _stopper(cancel)
     flat_solid: Solid | None = None
@@ -437,6 +439,7 @@ def slice_plate(
         series.append((flat_jobs, [True] * len(flat_jobs)))
         named = flat_bodies[0].name if len(flat_bodies) == 1 else "another part"
         groups.append((named, flat_solid, flat_jobs))
+        own_series.append(flat_jobs)
         volume += flat_solid.volume
     placed: list[Solid] = [flat_solid] if flat_solid is not None else []
     for part in balanced:
@@ -453,6 +456,7 @@ def slice_plate(
         jobs.extend(own_jobs)
         series.append((own_jobs, [True] * len(own_jobs)))
         groups.append((part.name, solid, own_jobs))
+        own_series.append(own_jobs)
     stacked: list[tuple[Solid, _PartStack, list[_Job]]] = []  # for supports (ADR-0019)
     for part, anchor_bodies in anchored:
         stop()
@@ -477,6 +481,7 @@ def slice_plate(
         jobs.extend(main + pieces)
         series.append((main, [True] * len(main)))
         groups.append((part.name, lying, main))
+        own_series.append(main + pieces)
         if pieces:
             # Flat pieces beside a zone: their neighbours past the zone's range are
             # the part's own layers there (classification context, not reprinted).
@@ -543,6 +548,9 @@ def slice_plate(
     if settings.brim_type != "none" and jobs:
         _plan_brim(jobs, settings, bed_mm)
     builder = ToolpathBuilder()
+    # Which separately planned part each job belongs to, for travels past the others.
+    part_of = {id(job): k for k, own in enumerate(own_series) for job in own}
+    ends: list[int] = []
     # Jobs at the same height share a label: the label is a print layer, and the
     # post-processor treats it as one (first-layer temperatures and acceleration,
     # bed levelling box, fan, minimum layer time). Review finding 1: with a label
@@ -555,9 +563,17 @@ def slice_plate(
         if key != previous:
             label, previous = label + 1, key
         _plan_job(builder, job, settings, label=float(label))
+        ends.append(builder.rows)
+    toolpath = clear_other_parts(
+        builder.build(),
+        ends,
+        [part_of[id(job)] for job in jobs],
+        hop_mm=settings.z_hop_mm,
+        slope_limit_deg=slope_limit_deg,
+    )
     fallback = sum(job.wave_fallback.area for job in jobs if job.wave_fallback is not None)
     return SliceResult(
-        builder.build(),
+        toolpath,
         label + 1,
         volume,
         fallback,
