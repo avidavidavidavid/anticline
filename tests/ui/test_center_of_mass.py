@@ -32,6 +32,7 @@ from anticline.ui.startup import load_startup
 from anticline.ui.viewport import (
     CENTER_LINE_COLOR,
     CENTER_SIZE_PX,
+    PLATE_CENTER_COLOR,
     PLATE_CENTER_SIZE_PX,
     Viewport,
     center_of_mass_symbol,
@@ -100,6 +101,16 @@ def test_every_size_is_symmetric_under_a_half_turn(size: int) -> None:
     assert image[0, 0, 3] == 0 or size < 4
 
 
+def test_the_color_fills_the_light_quarters_only() -> None:
+    plain = center_of_mass_symbol(64)
+    blue = center_of_mass_symbol(64, PLATE_CENTER_COLOR)
+    assert np.array_equal(blue[..., 3], plain[..., 3])
+    light, dark = (20, 20), (20, 44)  # the middle of two neighbouring quarters
+    assert plain[light][:3].tolist() == [255, 255, 255]
+    assert blue[light][:3].tolist() == [round(255 * c) for c in PLATE_CENTER_COLOR]
+    assert np.array_equal(blue[dark], plain[dark])
+
+
 # --------------------------------------------------------------------- set_centers
 def _bare() -> Viewport:
     vp = Viewport.__new__(Viewport)
@@ -133,12 +144,15 @@ def test_marks_and_lines_are_made_for_every_part() -> None:
     assert tuple(line.material.color) == pytest.approx(CENTER_LINE_COLOR)
 
 
-def test_the_plates_mark_is_larger() -> None:
+def test_the_plates_mark_is_larger_and_blue() -> None:
     vp = _bare()
     whole = np.array([30.0, 40.0, 3.5])
     vp.set_centers(PARTS, whole)
     line, parts, plate = _marks(vp)
     assert plate.material.size == PLATE_CENTER_SIZE_PX > parts.material.size == CENTER_SIZE_PX
+    assert np.array_equal(parts.material.sprite.data, center_of_mass_symbol())
+    blue = center_of_mass_symbol(color=PLATE_CENTER_COLOR)
+    assert np.array_equal(plate.material.sprite.data, blue)
     assert np.allclose(plate.geometry.positions.data, whole[None])
     assert len(np.asarray(line.geometry.positions.data)) == 2 * (len(PARTS) + 1)
 
@@ -204,7 +218,7 @@ def test_several_parts_start_with_the_whole_plate() -> None:
     parts = [("A", _mass(1000.0, (0.0, 0.0, 0.0))), ("B", _mass(3000.0, (40.0, 20.0, 8.0)))]
     lines = center_lines(parts, 1.0, 1.0)
     assert lines[0] == HEADING
-    assert lines[1] == "Whole plate: X 30.00  Y 15.00  Z 6.00 mm, 4.0 g"
+    assert lines[1] == "Whole plate (blue): X 30.00  Y 15.00  Z 6.00 mm, 4.0 g"
     assert lines[2].startswith("A: X 0.00")
     assert lines[3] == "B: X 40.00  Y 20.00  Z 8.00 mm, 3.0 g"
     assert len(lines) == 4
@@ -533,7 +547,7 @@ def test_the_card_has_the_lines_only_while_the_button_is_on(
     win.center_button.setChecked(True)
     card = win._preview_card()
     assert HEADING in card
-    assert any(line.startswith("Whole plate:") for line in card)
+    assert any(line.startswith("Whole plate (blue):") for line in card)
     assert any(line.startswith("part a:") for line in card)
     win.center_button.setChecked(False)
     assert HEADING not in win._preview_card()

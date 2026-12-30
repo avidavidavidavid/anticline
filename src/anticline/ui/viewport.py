@@ -172,6 +172,10 @@ VIOLATION_SIZE_PX: Final = 9.0
 CENTER_SIZE_PX: Final = 20.0
 """Size of a part's center-of-mass mark, logical px; the whole plate's is larger."""
 PLATE_CENTER_SIZE_PX: Final = 32.0
+CENTER_COLOR: Final = (1.0, 1.0, 1.0)
+"""The light quarters of a part's mark."""
+PLATE_CENTER_COLOR: Final = (0.25, 0.65, 1.0)
+"""The same for the whole plate: blue, so it isn't taken for a part's (owner, 2026-12-30)."""
 CENTER_LINE_COLOR: Final = (1.0, 0.75, 0.2, 0.9)
 """The line from a center of mass straight down to the bed."""
 """Unsafe spots in Preview (S10): bright red dots, drawn over the toolpath."""
@@ -260,11 +264,14 @@ def color_range(toolpaths: Iterable[Toolpath], color_by: str) -> tuple[float, fl
     return min(float(e.min()) for e in ends), max(float(e.max()) for e in ends)
 
 
-def center_of_mass_symbol(size: int = 64) -> NDArray[np.uint8]:
+def center_of_mass_symbol(
+    size: int = 64, color: tuple[float, float, float] = CENTER_COLOR
+) -> NDArray[np.uint8]:
     """The usual center-of-mass mark, a circle in black and white quarters.
 
     Args:
         size: Width and height, px.
+        color: What the white quarters are filled with instead, RGB 0..1.
 
     Returns:
         RGBA, uint8 (size, size, 4), see-through outside the circle, with smooth edges.
@@ -278,7 +285,8 @@ def center_of_mass_symbol(size: int = 64) -> NDArray[np.uint8]:
     white += np.clip(0.5 - x, 0.0, 1.0) * np.clip(0.5 - y, 0.0, 1.0)
     ring = np.clip(radius - 0.86 * outer + 0.5, 0.0, 1.0)  # a dark rim around it all
     image = np.zeros((size, size, 4), dtype=np.uint8)
-    image[..., :3] = np.rint(255.0 * (0.06 + 0.94 * white * (1.0 - ring)))[..., None]
+    light = (white * (1.0 - ring))[..., None]
+    image[..., :3] = np.rint(255.0 * (0.06 + (np.asarray(color) - 0.06) * light))
     image[..., 3] = np.rint(255.0 * np.clip(outer - radius + 0.5, 0.0, 1.0))
     return image
 
@@ -1723,19 +1731,21 @@ class Viewport:
 
         Args:
             parts: Each part's center, mm, bed coordinates (k, 3).
-            plate: The center of all parts together, drawn larger; None leaves it out.
+            plate: The center of all parts together, drawn larger and in blue; None leaves
+                it out.
         """
         if self._center_marks is not None:
             self._toolpath_group.remove(self._center_marks)
             self._center_marks = None
-        sets = [(np.asarray(parts, dtype=np.float64).reshape(-1, 3), CENTER_SIZE_PX)]
+        sets = [(np.asarray(parts, dtype=np.float64).reshape(-1, 3), CENTER_SIZE_PX, CENTER_COLOR)]
         if plate is not None:
-            sets.append((np.asarray(plate, dtype=np.float64).reshape(-1, 3), PLATE_CENTER_SIZE_PX))
-        sets = [(points, size) for points, size in sets if len(points)]
+            whole = np.asarray(plate, dtype=np.float64).reshape(-1, 3)
+            sets.append((whole, PLATE_CENTER_SIZE_PX, PLATE_CENTER_COLOR))
+        sets = [entry for entry in sets if len(entry[0])]
         if not sets:
             return
         group = gfx.Group()
-        points = np.concatenate([p for p, _size in sets])
+        points = np.concatenate([p for p, _size, _color in sets])
         lines = np.repeat(points, 2, axis=0)
         lines[1::2, 2] = 0.0
         group.add(
@@ -1745,8 +1755,8 @@ class Viewport:
                 render_order=5,
             )
         )
-        sprite = gfx.Texture(center_of_mass_symbol(), dim=2)
-        for marks, size in sets:
+        for marks, size, color in sets:
+            sprite = gfx.Texture(center_of_mass_symbol(color=color), dim=2)
             group.add(
                 gfx.Points(
                     gfx.Geometry(positions=marks.astype(np.float32)),

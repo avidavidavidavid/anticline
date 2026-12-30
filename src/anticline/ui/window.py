@@ -348,7 +348,7 @@ def center_lines(
     lines = ["Center of mass, from the bed's front left corner:"]
     whole = total_mass([mass for _name, mass in parts])
     if len(parts) > 1 and whole is not None:
-        lines.append(line("Whole plate", whole))
+        lines.append(line("Whole plate (blue)", whole))
     lines += [line(name, mass) for name, mass in parts[:CENTER_LINES]]
     if len(parts) > CENTER_LINES:
         lines.append(f"and {len(parts) - CENTER_LINES} more parts")
