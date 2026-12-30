@@ -35,6 +35,6 @@ Statuses: `Proposed`, `Accepted`, `Superseded by NNNN`. Never edit an accepted A
 | [0027](0027-several-build-plates.md) | Several build plates, side by side | Accepted 2026-12-28 |
 | [0028](0028-check-for-updates.md) | The app checks for updates when it starts | Accepted 2026-12-28 |
 | [0029](0029-printer-page-in-the-app.md) | The Printers tab shows the printer's own web page | Accepted 2026-12-29 |
-| [0030](0030-balancing-parts-that-spin.md) | Balancing parts that spin | Proposed 2026-12-30 |
+| [0030](0030-balancing-parts-that-spin.md) | Balancing parts that spin | Accepted 2026-12-30 |
 
 New ADRs start from the [template](0000-template.md).

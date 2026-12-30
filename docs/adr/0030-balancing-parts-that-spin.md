@@ -1,6 +1,6 @@
 # ADR-0030: Balancing parts that spin
 
-**Status:** Proposed, 2026-12-30. The owner agreed to the goals and to points 1, 2 and 4 to 8 that day. Open: which ways to change the weight, and in which order (point 3).
+**Status:** Accepted, 2026-12-30 (owner)
 
 ## Context
 - Parts that spin fast, such as weapons of small combat robots, shake when their center of mass isn't on the axis. At 10,000 rpm, 100 g that sits 0.1 mm off pulls with about 11 N.
@@ -11,10 +11,10 @@
 ## Decision
 1. **Measured on the toolpath** (`anticline.balance.mass`): every printed line except brim and support. A uniform error of the flow changes the weight, not the balance.
 2. **The axis** comes from a cylindrical face first (`anticline.balance.axis`), other ways later. It is stored in the part's own frame.
-3. **One search, several ways to change the weight.** Each way offers a list of small changes with their exact effect on weight, offset and wobble, taken from a slice. An integer program (SciPy's HiGHS) picks the changes that balance the part with the least plastic moved, or that reach the wanted weight. The part is then sliced for real and measured again, and that measurement is what the user sees. Ways, in the proposed order:
+3. **One search, several ways to change the weight.** Each way offers a list of small changes with their exact effect on weight, offset and wobble, taken from a slice. An integer program (SciPy's HiGHS) picks the changes that balance the part with the least plastic moved, or that reach the wanted weight. The part is then sliced for real and measured again, and that measurement is what the user sees. Ways, in this order:
    - **Line width of the infill** (0.35 to 0.60 mm with a 0.4 mm nozzle). Works with every infill pattern, adds no lines and no stops. The default.
    - **Split and merged cubes** of cubic infill, for what line width can't reach. The planes of all sizes coincide, so lines pass from one size to the next without a cut. Cubes that hold up a top surface are never merged.
-   - **Extra inner walls on part of the outline**, as a choice for weapons: weight at the rim moves the center the most per gram, and adds hitting energy. Every patch adds a start and a stop inside the part, so this needs a test print first.
+   - **Extra inner walls on part of the outline**, later, as a choice for weapons: weight at the rim moves the center the most per gram, and adds hitting energy. Every patch adds a start and a stop inside the part, so this needs a test print first.
 4. **The infill of a balanced part belongs to the part, not to the bed.** It moves and turns with it, so moving the part, turning it on the bed or copying it keeps the balance. Tilting or scaling it does not.
 5. **Saved with the part:** the axis, what was asked for, the changes that were picked, and a fingerprint of everything the answer depends on (shape, tilt, scale, and the settings that change the lines). If the fingerprint no longer matches, the part is marked "balance out of date", and slicing warns without a popup. It is never worked out again without being asked, since a change of weight is a change of the part.
 6. **Project file:** a new optional block on a body. Only projects with a balanced part get the next `schema_version`, so all others still open in older versions.
