@@ -99,6 +99,7 @@ EXPECTED_DEFAULTS: dict[str, bool | int | float | str] = {
     "retraction_speed_mm_s": 30.0,
     "deretraction_speed_mm_s": 30.0,
     "retraction_min_travel_mm": 1.0,
+    "reduce_infill_retraction": True,
     "z_hop_mm": 0.4,
     "wipe": True,
     "wipe_distance_mm": 2.0,

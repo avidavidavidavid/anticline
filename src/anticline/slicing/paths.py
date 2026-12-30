@@ -343,6 +343,11 @@ about ±14% with height). Line width × length / area = density, so the period f
 density d is 2.75 · w / d."""
 GYROID_CELL_SHARE: Final = 0.5
 """Grid cell for tracing gyroid lines, as a share of the line width."""
+HOP_SLACK_MM: Final = 0.1
+"""How far a hop inside the infill may reach into the innermost wall, mm: a quarter of its
+width, so a hop along the edge of the infill still counts as inside."""
+HOP_CHUNK: Final = 256
+"""Hops tested against the outlines at a time, to bound the memory."""
 
 
 def sparse_fill(
@@ -508,6 +513,56 @@ def order_segments(
         here = seg[1]
         remaining[i] = False
     return ordered
+
+
+def hops_inside(
+    region: Region, starts: NDArray[np.float64], ends: NDArray[np.float64]
+) -> NDArray[np.bool_]:
+    """Which straight hops stay inside ``region`` all the way, bool (n,).
+
+    Args:
+        region: The area to stay in.
+        starts: Where each hop starts, float64 (n, 2), mm.
+        ends: Where it ends, float64 (n, 2), mm.
+
+    Context:
+        The nozzle needn't retract or lift on its way to the next infill line if it
+        doesn't cross a wall.
+
+    Algorithm:
+        A hop whose start is inside stays inside if it crosses no outline. The region is
+        grown by ``HOP_SLACK_MM`` first, because infill lines end exactly on its edge.
+
+    Complexity:
+        O(hops x outline edges), vectorized; edges outside the hops' common box are
+        dropped first.
+    """
+    inside = np.zeros(len(starts), dtype=bool)
+    if region.is_empty or not len(starts):
+        return inside
+    grown = region.offset(HOP_SLACK_MM)
+    outlines = grown.polygons()
+    p = np.concatenate(outlines)
+    q = np.concatenate([np.roll(outline, -1, axis=0) for outline in outlines])
+    lo = np.minimum(starts.min(axis=0), ends.min(axis=0))
+    hi = np.maximum(starts.max(axis=0), ends.max(axis=0))
+    near = np.all((np.maximum(p, q) >= lo) & (np.minimum(p, q) <= hi), axis=1)
+    p, q = p[near], q[near]
+    for k in range(0, len(starts), HOP_CHUNK):
+        a, b = starts[k : k + HOP_CHUNK, None], ends[k : k + HOP_CHUNK, None]
+        crossed = (_side(a, b, p) != _side(a, b, q)) & (_side(p, q, a) != _side(p, q, b))
+        inside[k : k + HOP_CHUNK] = ~crossed.any(axis=1)
+    return inside & grown.contains(starts)
+
+
+def _side(
+    a: NDArray[np.float64], b: NDArray[np.float64], c: NDArray[np.float64]
+) -> NDArray[np.bool_]:
+    """Whether ``c`` lies to the left of the line from ``a`` to ``b`` (broadcast, (..., 2))."""
+    left: NDArray[np.bool_] = (b[..., 0] - a[..., 0]) * (c[..., 1] - a[..., 1]) - (
+        b[..., 1] - a[..., 1]
+    ) * (c[..., 0] - a[..., 0]) > 0.0
+    return left
 
 
 def order_paths(

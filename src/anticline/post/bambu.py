@@ -19,7 +19,8 @@ Context:
        (trapezoid rule, ``Toolpath.segment_volumes``) × flow ratio ÷ filament area,
        written as relative E (``M83``, set by the start template).
     4. **Retraction**: before a travel run at least ``retraction_min_travel_mm``
-       long, and undone before the next extrusion. Z-hops are already in the IR.
+       long, and undone before the next extrusion. Z-hops are already in the IR. A
+       hop the planner left inside the infill (``_infill_hops``) isn't retracted.
     5. **Layers**: per layer the Bambu comments (``; CHANGE_LAYER``, ``; Z_HEIGHT``,
        ``; LAYER_HEIGHT``), the ``layer_change`` template (``M73 L``, ``M991``),
        progress (``M73 P R``), part-cooling fan, second-layer temperatures and
@@ -105,6 +106,7 @@ class PostSettings:
     retraction_speed_mm_s: float = 30.0
     deretraction_speed_mm_s: float = 30.0
     retraction_min_travel_mm: float = 1.0
+    reduce_infill_retraction: bool = True
     wipe_distance_mm: float = 2.0
     fan_min_speed_pct: float = 60.0
     fan_max_speed_pct: float = 80.0
@@ -151,6 +153,11 @@ class PostSettings:
                 continue
             value = get(field.name)
             if value is None:
+                continue
+            if field.name == "reduce_infill_retraction":
+                if not isinstance(value, bool):
+                    raise TypeError(f"setting {field.name} must be true or false, got {value!r}")
+                kwargs[field.name] = value
                 continue
             if isinstance(value, bool) or not isinstance(value, int | float):
                 raise TypeError(f"setting {field.name} must be a number, got {value!r}")
@@ -468,7 +475,7 @@ def generate_gcode(
         f"; printer_model = {comment_text(machine.name)}",
         f"; curr_bed_type = {comment_text(str(variables['curr_bed_type']))}",
         *(
-            f"; {f.name} = {comment_text(str(getattr(settings, f.name)))}"
+            f"; {f.name} = {comment_text(_setting_text(getattr(settings, f.name)))}"
             for f in fields(PostSettings)
             if f.name not in GCODE_TEXT_SETTINGS
         ),
@@ -809,6 +816,8 @@ def _body(
     n_moves = len(pos) - 1
     is_travel = toolpath.feature[1:] == Feature.TRAVEL
     run_len = _travel_runs(pos, is_travel)
+    if settings.reduce_infill_retraction:
+        run_len[_infill_hops(toolpath, is_travel)] = -1.0  # never long enough to retract for
     tops = _layer_tops(toolpath, is_travel)
 
     lines = [
@@ -1034,6 +1043,26 @@ def _travel_runs(pos: NDArray[np.float64], is_travel: NDArray[np.bool_]) -> NDAr
     run = np.cumsum(starts) - 1
     sums = np.bincount(run[is_travel], weights=xy_len[is_travel])
     out: NDArray[np.float64] = np.where(is_travel, sums[np.maximum(run, 0)], 0.0)
+    return out
+
+
+def _setting_text(value: object) -> str:
+    """A setting for the CONFIG block; switches as 1 and 0, as other slicers write them."""
+    return str(int(value)) if isinstance(value, bool) else str(value)
+
+
+def _infill_hops(toolpath: Toolpath, is_travel: NDArray[np.bool_]) -> NDArray[np.bool_]:
+    """Travel moves that go straight from one line of sparse infill to the next (N-1,).
+
+    Context:
+        The planner makes such a single move only if the way stays inside the walls;
+        otherwise it lifts, which takes three (``planner._travel``). So the writer doesn't
+        have to know the walls.
+    """
+    sparse = toolpath.feature[1:] == Feature.SPARSE_INFILL
+    layer = toolpath.layer[1:]
+    out = np.zeros(len(is_travel), dtype=bool)
+    out[1:-1] = is_travel[1:-1] & sparse[:-2] & sparse[2:] & (layer[:-2] == layer[2:])
     return out
 
 
