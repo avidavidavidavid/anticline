@@ -19,6 +19,7 @@ from numpy.typing import NDArray
 from anticline.model.anchors import TriangleAdjacency, triangle_adjacency, world_unit_normals
 from anticline.model.body import NO_FACE, Body
 from anticline.model.placement import face_region
+from anticline.model.transform import Transform
 
 CAD_TOLERANCE_MM: Final = 5e-4
 """Most a corner of a CAD face may lie off the cylinder, mm. Those corners are exact, so
@@ -62,6 +63,32 @@ class Axis:
         across = np.asarray(point, dtype=np.float64) - self.point
         out: NDArray[np.float64] = across - (across @ self.direction) * self.direction
         return out
+
+    def placed(self, placement: Transform) -> Axis:
+        """An axis in a part's own frame, as it lies on the bed with that placement."""
+        return _through(placement.apply(self._two_points()))
+
+    def seen_from(self, placement: Transform) -> Axis:
+        """The opposite: an axis on the bed, in the frame of a part placed like that."""
+        points = np.column_stack([self._two_points(), np.ones(2)])
+        return _through(np.linalg.solve(placement.matrix, points.T).T[:, :3])
+
+    def _two_points(self) -> NDArray[np.float64]:
+        """Two points on the axis, 1 mm apart, float64 (2, 3)."""
+        return np.stack([self.point, self.point + self.direction])
+
+    def across(self) -> NDArray[np.float64]:
+        """Two unit vectors across the axis and each other, float64 (2, 3).
+
+        The same two for the same axis.
+        """
+        return np.stack(_plane_axes(self.direction))
+
+
+def _through(points: NDArray[np.float64]) -> Axis:
+    """The axis through two points (2, 3), at the first."""
+    along = points[1] - points[0]
+    return Axis(points[0], _upward(along / np.linalg.norm(along)))
 
 
 @dataclass(frozen=True, slots=True, eq=False)

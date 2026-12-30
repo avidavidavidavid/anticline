@@ -42,11 +42,13 @@ class Spin:
         offset_mm: From the axis straight across to the center of mass, float64 (3,).
         wobble_mm5: Products of inertia about the axis, mm³ of plastic times mm², as a
             vector across the axis, float64 (3,).
+        center_mm: The center of mass, machine coordinates, float64 (3,).
     """
 
     volume_mm3: float
     offset_mm: NDArray[np.float64]
     wobble_mm5: NDArray[np.float64]
+    center_mm: NDArray[np.float64]
 
     def force_n(self, rpm: float, density_g_cm3: float, flow_ratio: float = 1.0) -> float:
         """Sideways pull on the axle at a speed, N."""
@@ -99,7 +101,7 @@ def spin_of_beads(
     run = lengths @ d
     sideways = lengths - run[:, None] * d
     wobble = (volumes * along) @ across + (volumes * run / 12.0) @ sideways
-    return Spin(volume, offset, wobble)
+    return Spin(volume, offset, wobble, share @ centers)
 
 
 def _per_second(rpm: float) -> float:

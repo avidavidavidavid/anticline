@@ -649,3 +649,117 @@ def test_a_true_arc_of_the_same_size_is_found() -> None:
     found = cylinder_at(body, triangle)
     assert found.radius_mm == pytest.approx(10.0, abs=1e-9)
     assert found.hole is False
+
+
+# ---------------------------------------------------- placed, seen_from and across
+unit_vectors = st.tuples(st.floats(-1.0, 1.0), st.floats(-1.0, 1.0), st.floats(-1.0, 1.0)).filter(
+    lambda v: math.hypot(*v) > 0.1
+)
+points_mm = st.tuples(*[st.floats(-200.0, 200.0)] * 3)
+placements = st.builds(
+    Transform.from_parts,
+    st.tuples(*[st.floats(-100.0, 100.0)] * 3),
+    st.tuples(*[st.floats(-180.0, 180.0)] * 3),
+    st.tuples(*[st.floats(0.5, 2.0)] * 3),
+)
+
+
+def axis_of(point: tuple[float, ...], direction: tuple[float, ...]) -> Axis:
+    d = np.array(direction)
+    return Axis(np.array(point), d / np.linalg.norm(d))
+
+
+def same_line(a: Axis, b: Axis, tol: float = 1e-6) -> None:
+    """Both are the same straight line: parallel directions, and either point on the other."""
+    assert abs(float(a.direction @ b.direction)) == pytest.approx(1.0, abs=tol)
+    assert np.linalg.norm(b.offset_of(a.point)) == pytest.approx(0.0, abs=tol * 100.0)
+
+
+@given(points_mm, unit_vectors, placements)
+@settings(max_examples=60, deadline=None)
+def test_seen_from_undoes_placed(
+    point: tuple[float, ...], direction: tuple[float, ...], placement: Transform
+) -> None:
+    axis = axis_of(point, direction)
+    back = axis.placed(placement).seen_from(placement)
+    same_line(back, axis)
+    assert back.direction[2] >= -1e-9  # an axis points up, whichever way it was given
+
+
+@given(points_mm, unit_vectors, placements)
+@settings(max_examples=60, deadline=None)
+def test_placed_undoes_seen_from(
+    point: tuple[float, ...], direction: tuple[float, ...], placement: Transform
+) -> None:
+    axis = axis_of(point, direction)
+    same_line(axis.seen_from(placement).placed(placement), axis)
+
+
+def test_the_identity_changes_nothing() -> None:
+    axis = Axis(np.array([1.0, 2.0, 3.0]), np.array([0.0, 0.6, 0.8]))
+    for out in (axis.placed(Transform.identity()), axis.seen_from(Transform.identity())):
+        assert out.point == pytest.approx(axis.point, abs=1e-12)
+        assert out.direction == pytest.approx(axis.direction, abs=1e-12)
+
+
+def test_placed_moves_a_point_of_the_axis_with_the_part() -> None:
+    axis = Axis(np.array([1.0, 2.0, 3.0]), np.array([0.0, 0.0, 1.0]))
+    placement = Transform.from_parts((10.0, 20.0, 30.0), (0.0, 0.0, 90.0))
+    placed = axis.placed(placement)
+    assert placed.point == pytest.approx(placement.apply(axis.point[None])[0], abs=1e-9)
+    assert placed.direction == pytest.approx([0.0, 0.0, 1.0], abs=1e-9)
+
+
+def test_placed_turns_the_direction_with_a_tilt() -> None:
+    axis = Axis(np.zeros(3), np.array([0.0, 0.0, 1.0]))
+    placed = axis.placed(Transform.from_parts((0.0, 0.0, 0.0), (90.0, 0.0, 0.0)))
+    assert placed.direction == pytest.approx([0.0, 1.0, 0.0], abs=1e-9) or placed.direction == (
+        pytest.approx([0.0, -1.0, 0.0], abs=1e-9)
+    )
+    assert abs(placed.direction[2]) < 1e-9
+
+
+def test_a_scale_changes_where_the_axis_is_but_not_that_it_is_a_unit_vector() -> None:
+    axis = Axis(np.array([10.0, 0.0, 0.0]), np.array([0.0, 0.0, 1.0]))
+    placed = axis.placed(Transform.from_parts((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (2.0, 3.0, 4.0)))
+    assert placed.point == pytest.approx([20.0, 0.0, 0.0], abs=1e-9)
+    assert np.linalg.norm(placed.direction) == pytest.approx(1.0, abs=1e-12)
+
+
+def test_the_two_ways_of_a_level_axis_give_the_same_axis() -> None:
+    forward = Axis(np.zeros(3), np.array([1.0, 0.0, 0.0])).placed(Transform.identity())
+    backward = Axis(np.zeros(3), np.array([-1.0, 0.0, 0.0])).placed(Transform.identity())
+    assert forward.direction == pytest.approx(backward.direction, abs=1e-12)
+
+
+@given(unit_vectors)
+@settings(max_examples=60, deadline=None)
+def test_across_gives_two_unit_vectors_at_right_angles_to_each_other_and_the_axis(
+    direction: tuple[float, ...],
+) -> None:
+    axis = axis_of((1.0, 2.0, 3.0), direction)
+    u, v = axis.across()
+    assert axis.across().shape == (2, 3)
+    assert np.linalg.norm(u) == pytest.approx(1.0, abs=1e-9)
+    assert np.linalg.norm(v) == pytest.approx(1.0, abs=1e-9)
+    assert float(u @ v) == pytest.approx(0.0, abs=1e-9)
+    assert float(u @ axis.direction) == pytest.approx(0.0, abs=1e-9)
+    assert float(v @ axis.direction) == pytest.approx(0.0, abs=1e-9)
+
+
+@given(unit_vectors, points_mm)
+@settings(max_examples=40, deadline=None)
+def test_across_is_the_same_for_the_same_axis_wherever_its_point_is(
+    direction: tuple[float, ...], point: tuple[float, ...]
+) -> None:
+    here = axis_of((0.0, 0.0, 0.0), direction)
+    there = Axis(here.point + 3.0 * here.direction + 0.0 * np.array(point), here.direction)
+    assert here.across() == pytest.approx(there.across(), abs=1e-12)
+
+
+def test_across_is_right_handed_with_the_direction() -> None:
+    axis = Axis(np.zeros(3), np.array([0.0, 0.0, 1.0]))
+    u, v = axis.across()
+    assert np.cross(u, v) @ axis.direction == pytest.approx(1.0, abs=1e-9) or (
+        np.cross(u, v) @ axis.direction == pytest.approx(-1.0, abs=1e-9)
+    )
