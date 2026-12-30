@@ -20,12 +20,14 @@ from anticline.model.project import Plate
 from anticline.pipeline import (
     MAX_NAMED_PARTS,
     MachineLimits,
+    balance_message,
     build_gcode,
     export_gcode_file,
     machine_limits,
     plate_gcode_path,
     skipped_parts_message,
     slice_and_check,
+    slice_warnings,
 )
 from anticline.post.bambu import PostError, PostSettings
 from anticline.settings.catalog import BUILTIN_CATALOG
@@ -33,7 +35,7 @@ from anticline.settings.library import load_preset_library
 from anticline.settings.presets import LayerKind
 from anticline.settings.session import SettingsSession
 from anticline.sim.collision import machine_cone
-from anticline.slicing.planner import SliceCancelled, SliceError, SliceSettings
+from anticline.slicing.planner import SliceCancelled, SliceError, SliceResult, SliceSettings
 from anticline.toolpath.ir import Feature, ToolpathBuilder
 
 A1 = builtin_machine_configs()["bambu_a1_mini"]
@@ -279,6 +281,144 @@ def test_slice_and_check_reports_the_skipped_part() -> None:
     far = dataclasses.replace(_cube(x=400.0), id="far", name="far cube")
     result, _report = slice_and_check(Plate(bodies=(_cube(), far)), SliceSettings(), A1)
     assert result.skipped_parts == ("far cube",)
+
+
+# ------------------------------------------------------ balance warnings (ADR-0030)
+def _result(
+    skipped_parts: tuple[str, ...] = (),
+    lost_balance: tuple[str, ...] = (),
+    old_balance: tuple[str, ...] = (),
+) -> SliceResult:
+    return SliceResult(
+        toolpath=ToolpathBuilder().build(),
+        layer_count=0,
+        part_volume_mm3=0.0,
+        skipped_parts=skipped_parts,
+        lost_balance=lost_balance,
+        old_balance=old_balance,
+    )
+
+
+def test_balance_message_is_empty_when_nothing_is_wrong() -> None:
+    assert balance_message(_result()) == ""
+
+
+def test_balance_message_names_parts_that_lost_their_balance() -> None:
+    text = balance_message(_result(lost_balance=("Drum",)))
+    assert "Drum" in text
+    assert "not balanced any more" in text
+    assert "balance it again" not in text
+
+
+def test_balance_message_names_parts_that_are_out_of_date() -> None:
+    text = balance_message(_result(old_balance=("Gear",)))
+    assert "Gear" in text
+    assert "balance it again" in text
+    assert "not balanced any more" not in text
+
+
+def test_balance_message_says_both_in_one_text() -> None:
+    text = balance_message(_result(lost_balance=("Drum",), old_balance=("Gear",)))
+    assert "Drum" in text
+    assert "Gear" in text
+    assert text.index("Drum") < text.index("Gear")
+    assert "\n" not in text
+
+
+def test_balance_message_caps_the_names() -> None:
+    names = tuple(f"part{i}" for i in range(MAX_NAMED_PARTS + 3))
+    for result in (_result(lost_balance=names), _result(old_balance=names)):
+        text = balance_message(result)
+        assert "and 3 more" in text
+        assert f"part{MAX_NAMED_PARTS}" not in text
+        assert f"part{MAX_NAMED_PARTS - 1}" in text
+
+
+def test_slice_warnings_is_empty_for_a_clean_slice() -> None:
+    assert slice_warnings(_result()) == []
+
+
+def test_slice_warnings_has_one_message_per_kind_in_a_fixed_order() -> None:
+    result = _result(skipped_parts=("Lid",), lost_balance=("Drum",), old_balance=("Gear",))
+    messages = slice_warnings(result)
+    assert len(messages) == 2
+    assert messages[0] == skipped_parts_message(["Lid"])
+    assert messages[1] == balance_message(result)
+
+
+def test_slice_warnings_with_only_a_balance_problem() -> None:
+    assert slice_warnings(_result(old_balance=("Gear",))) == [
+        balance_message(_result(old_balance=("Gear",)))
+    ]
+
+
+def test_slice_and_check_leaves_old_balance_empty_for_parts_without_one() -> None:
+    result, _report = slice_and_check(Plate(bodies=(_cube(),)), SliceSettings(), A1)
+    assert result.old_balance == ()
+    assert result.lost_balance == ()
+    assert slice_warnings(result) == []
+
+
+def _balanced_cube(**more: float) -> Body:
+    from anticline.model.balance import Balance, BalanceGoal, WidthField
+    from anticline.model.transform import Transform
+
+    body = _cube(**more)
+    widths = WidthField(np.zeros(3), 100.0, np.ones((2, 2, 2)))
+    balance = Balance(
+        home=body.transform,
+        axis_point=np.zeros(3),
+        axis_direction=np.array([0.0, 0.0, 1.0]),
+        goal=BalanceGoal.EITHER,
+        widths=widths,
+        fingerprint="0" * 64,  # of something else
+    )
+    del Transform
+    return dataclasses.replace(body, balance=balance)
+
+
+def test_slice_and_check_marks_a_balance_made_for_something_else_as_old() -> None:
+    plate = Plate(bodies=(_balanced_cube(),))
+    result, _report = slice_and_check(plate, SliceSettings(), A1)
+    assert result.old_balance == ("cube",)
+    assert result.lost_balance == ()
+    (message,) = slice_warnings(result)
+    assert "cube" in message
+
+
+def test_slice_and_check_has_no_old_balance_when_the_fingerprint_matches() -> None:
+    from anticline.balance.part import fingerprint
+
+    machine_settings = SliceSettings().with_machine_limits(A1.layer_height.min_mm)
+    body = _balanced_cube()
+    assert body.balance is not None
+    fresh = dataclasses.replace(
+        body,
+        balance=dataclasses.replace(
+            body.balance, fingerprint=fingerprint(Plate(bodies=(body,)), body, machine_settings)
+        ),
+    )
+    result, _report = slice_and_check(Plate(bodies=(fresh,)), SliceSettings(), A1)
+    assert result.old_balance == ()
+
+
+def test_a_part_that_lost_its_balance_is_not_also_called_old() -> None:
+    scaled = dataclasses.replace(
+        _balanced_cube(),
+        transform=_balanced_cube().transform.__class__.from_parts(
+            (90.0, 90.0, 0.0), (0.0, 0.0, 0.0), (1.2, 1.2, 1.2)
+        ),
+    )
+    result, _report = slice_and_check(Plate(bodies=(scaled,)), SliceSettings(), A1)
+    assert result.lost_balance == ("cube",)
+    assert result.old_balance == ()
+
+
+def test_a_skipped_part_is_not_called_old() -> None:
+    far = dataclasses.replace(_balanced_cube(x=400.0), id="far", name="far cube")
+    result, _report = slice_and_check(Plate(bodies=(_cube(), far)), SliceSettings(), A1)
+    assert result.skipped_parts == ("far cube",)
+    assert result.old_balance == ()
 
 
 # ----------------------------------------------------------- plate_gcode_path (ADR-0027)

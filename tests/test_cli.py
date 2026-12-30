@@ -125,6 +125,8 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> Fakes:
         skipped: tuple[str, ...] = (),
         skipped_by_plate: dict[int, tuple[str, ...]] | None = None,
         fail_plate: int | None = None,
+        lost_balance: tuple[str, ...] = (),
+        old_balance: tuple[str, ...] = (),
     ) -> Recorder:
         rec = Recorder()
         shown = project if project is not None else _project()
@@ -146,7 +148,10 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> Fakes:
                 raise SliceError("the layer field failed")
             return (
                 SimpleNamespace(
-                    toolpath=[0, 1, 2], skipped_parts=(skipped_by_plate or {}).get(index, skipped)
+                    toolpath=[0, 1, 2],
+                    skipped_parts=(skipped_by_plate or {}).get(index, skipped),
+                    lost_balance=lost_balance,
+                    old_balance=old_balance,
                 ),
                 SimpleNamespace(total=0),
             )
@@ -690,6 +695,48 @@ def test_skipped_part_name_control_characters_never_reach_the_console(
     assert "\x1b" not in err
     assert BIDI not in err
     assert "Lid" in err
+
+
+def test_a_part_balanced_with_other_settings_warns_on_stderr_and_exits_ok(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """ADR-0030: an out-of-date balance is said out loud; it never stops the slice."""
+    fakes(old_balance=("Drum",))
+    code, _out, err = _run([str(_placeholder(tmp_path)), "--builtin-only"], capsys)
+    assert code == EXIT_OK
+    assert "warning:" in err
+    assert "balance it again" in err
+    assert "Drum" in err
+
+
+def test_a_tilted_balanced_part_warns_and_is_in_the_json_warnings(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes(lost_balance=("Drum",), old_balance=("Gear",))
+    code, out, err = _run([str(_placeholder(tmp_path)), "--builtin-only", "--json", "-q"], capsys)
+    assert code == EXIT_OK
+    assert err == ""
+    warnings = json.loads(out)["warnings"]
+    assert any("Drum" in w and "not balanced any more" in w for w in warnings)
+    assert any("Gear" in w for w in warnings)
+
+
+def test_balanced_part_names_never_bring_control_characters_to_the_console(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes(old_balance=(f"Drum{ESC}{BIDI}x",))
+    _code, _out, err = _run([str(_placeholder(tmp_path)), "--builtin-only"], capsys)
+    assert "\x1b" not in err
+    assert BIDI not in err
+    assert "Drum" in err
+
+
+def test_no_balance_problem_means_no_balance_warning(
+    tmp_path: Path, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes()
+    _code, _out, err = _run([str(_placeholder(tmp_path)), "--builtin-only"], capsys)
+    assert "balance" not in err
 
 
 def test_nothing_skipped_means_empty_list_and_no_warning(
