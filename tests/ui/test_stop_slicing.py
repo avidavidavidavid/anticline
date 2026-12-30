@@ -154,6 +154,12 @@ def win(
     return w
 
 
+def _gcode_exportable(win: window_module.MainWindow) -> bool:
+    """Whether any G-code entry of the Export menu is enabled (the button itself also opens
+    the menu for the models, which need no slice)."""
+    return any(a.isEnabled() for a in win.top_bar.output_actions[:3])
+
+
 def _vp(w: window_module.MainWindow) -> _FakeViewport:
     assert isinstance(w.viewport, _FakeViewport)
     return w.viewport
@@ -276,7 +282,7 @@ def test_abandoned_result_never_appears(
     assert win._job is None
     assert not win.top_bar.mark.busy
     assert _vp(win).info == [SLICE_STOPPED]
-    assert not win.top_bar.output_button.isEnabled()
+    assert not _gcode_exportable(win)
 
 
 def test_abandoned_result_after_a_printer_change_never_appears(
@@ -316,7 +322,7 @@ def test_new_slice_starts_at_once_but_works_after_the_abandoned_one(
     qtbot.waitUntil(lambda: win._job is None, timeout=10_000)
     assert slicer.log == ["start1", "end1", "start2", "end2"]
     assert _vp(win).toolpath is not None
-    assert win.top_bar.output_button.isEnabled()
+    assert _gcode_exportable(win)
     assert warnings_seen == []
     assert not _busy(win)
     assert not _link_shown(win)
@@ -367,14 +373,14 @@ def test_choosing_another_printer_drops_a_finished_slice(
     win.slice_now()
     qtbot.waitUntil(lambda: win._slice is not None, timeout=60_000)
     qtbot.waitUntil(lambda: win._job is None, timeout=10_000)
-    assert win.top_bar.output_button.isEnabled()
+    assert _gcode_exportable(win)
     old_limit = win._slope_limit_deg()
 
     win.machine_combo.setCurrentIndex(win.machine_combo.findData("p1s"))
 
     assert win._slice is None
     assert _vp(win).toolpath is None
-    assert not win.top_bar.output_button.isEnabled()
+    assert not _gcode_exportable(win)
     new_limit = win._slope_limit_deg()
     assert new_limit != old_limit
     assert _vp(win).slope_limits[-1] == new_limit  # the plate was redrawn for the new printer
