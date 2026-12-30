@@ -134,6 +134,7 @@ from anticline.toolpath.ir import Toolpath
 from anticline.toolpath.safety import SafetyReport
 from anticline.ui.bug_report import BugReportDialog, open_folder
 from anticline.ui.confetti import animations_enabled
+from anticline.ui.context_menu import Entry, show_menu
 from anticline.ui.head_look import head_look
 from anticline.ui.issue_preview import qt_open_url
 from anticline.ui.layer_slider import LayerSlider
@@ -583,6 +584,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.viewport.on_pick = self._picked
         self.viewport.on_pick_plate = self.activate_plate
         self.viewport.on_pick_extend = self._picked_extend
+        self.viewport.on_menu = self._right_clicked
         self.viewport.on_hover = self._hovered
         self.viewport.on_hover_face = self._hovered_face
         prepare_layout.addWidget(self.viewport.widget)
@@ -1821,12 +1823,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if self.project.plate_index(body_id) != self.project.active:
                 self.select(body_id)  # it is on another plate: go there first
             self.selected_id = body_id
-            limit = self._anchor_slope_limit_deg()
-            self.commit(
-                self.project.edit_body(
-                    body_id, lambda b: toggle_anchor_face(b, triangle, max_slope_deg=limit)
-                )
-            )
+            self._toggle_anchor(body_id, triangle)
             self.viewport.set_info(["Anchor face: click faces to mark or unmark them", "Esc ends"])
             return
         if self._lay_flat_armed:
@@ -1837,6 +1834,87 @@ class MainWindow(QtWidgets.QMainWindow):
             self.arm_lay_flat(False)
             return
         self.select(body_id)
+
+    def _toggle_anchor(self, body_id: str, triangle: int) -> None:
+        """Mark the face under ``triangle`` as an anchor, or unmark it (undoable)."""
+        limit = self._anchor_slope_limit_deg()
+        self.commit(
+            self.project.edit_body(
+                body_id, lambda b: toggle_anchor_face(b, triangle, max_slope_deg=limit)
+            )
+        )
+
+    # ------------------------------------------------------------------ right-click menu
+    def _right_clicked(self, body_id: str | None, triangle: int | None, x: float, y: float) -> None:
+        """Open the menu for what was right-clicked; ``x``, ``y`` are canvas px."""
+        entries = self.menu_entries(body_id, triangle)
+        where = self.viewport.widget.mapToGlobal(QtCore.QPoint(round(x), round(y)))
+        show_menu(self, entries, where)
+
+    def menu_entries(self, body_id: str | None, triangle: int | None) -> list[Entry | None]:
+        """What the right-click menu offers; None is a separating line.
+
+        Context:
+            Owner (2026-12-30). A right click selects like a click does, except that a
+            click on one of several selected parts keeps them all, so the menu can act
+            on the whole selection. The face entries are about the one face under the
+            pointer, so they are only there for a single part.
+
+        Args:
+            body_id: The part under the pointer, or None for the bed or nothing.
+            triangle: The triangle of it, or None if that isn't known.
+
+        Returns:
+            The entries, empty where there is nothing to do (the Preview).
+        """
+        if self._workspace != "Prepare":
+            return []
+        self.arm_lay_flat(False)
+        self.arm_anchor_face(False)
+        if body_id is None:
+            several = len(self.project.plates) > 1
+            return [
+                Entry("Paste", self.paste, "Ctrl+V", enabled=bool(self._clipboard)),
+                Entry(
+                    "Select all",
+                    self.select_all,
+                    "Ctrl+A",
+                    enabled=bool(self.project.plate.bodies),
+                ),
+                Entry("Import models…", self.import_models, "Ctrl+I"),
+                None,
+                Entry("Add plate", self.add_plate),
+                Entry("Rename plate…", self.rename_plate),
+                Entry("Remove plate", self.remove_plate, enabled=several),
+            ]
+        if body_id not in self.selected_ids:
+            self.select(body_id)
+        entries: list[Entry | None] = []
+        if len(self.selected_ids) == 1 and triangle is not None:
+            entries += self._face_entries(body_id, triangle)
+        entries += [
+            Entry("Drop to plate", self._drop_selected),
+            None,
+            Entry("Copy", self.copy_selected, "Ctrl+C"),
+            Entry("Duplicate", self.duplicate_selected, "Ctrl+D"),
+            Entry("Delete", self.delete_selected, "Delete"),
+        ]
+        return entries
+
+    def _face_entries(self, body_id: str, triangle: int) -> list[Entry | None]:
+        """The entries about the face that was right-clicked."""
+        body = self.project.body(body_id)
+
+        def flat() -> None:
+            self.commit(self.project.edit_body(body_id, lambda b: lay_flat(b, triangle)))
+
+        entries: list[Entry | None] = [Entry("Lay this face flat", flat)]
+        if body.role is Role.PART:  # an anchor surface is an anchor everywhere already
+            region = anchor_region(body, triangle, max_slope_deg=self._anchor_slope_limit_deg())
+            marked = bool(body.anchor_mask()[region].all())
+            text = "Unmark this anchor face" if marked else "Mark this face as an anchor"
+            entries.append(Entry(text, lambda: self._toggle_anchor(body_id, triangle)))
+        return entries
 
     # ------------------------------------------------------------------ placement
     def set_scope(self, scope: str) -> None:

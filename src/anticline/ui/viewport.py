@@ -1143,6 +1143,10 @@ class Viewport:
         """Like ``on_hover``, with the triangle under the pointer too (anchor preview)."""
         self.on_pick_plate: Callable[[int], None] | None = None
         """Called after a left click on the empty bed of a plate that isn't active."""
+        self.on_menu: Callable[[str | None, int | None, float, float], None] | None = None
+        """Called after a right click (not a drag) with the body id and triangle, or Nones,
+        and the place in the canvas, logical px. On the bed of another plate,
+        ``on_pick_plate`` comes first."""
         self._anchor_preview: tuple[str, NDArray[np.bool_]] | None = None
         self._anchor_preview_token = 0
         self._last_bodies: tuple[Sequence[Body], str | Sequence[str] | None, float | None] = (
@@ -1151,6 +1155,7 @@ class Viewport:
             None,
         )
         self._press: tuple[float, float] | None = None
+        self._menu_press: tuple[float, float] | None = None  # the same, right button
         self._last_hover = 0.0
         self._renderer.add_event_handler(
             self._pointer, "pointer_down", "pointer_up", "pointer_move", "wheel"
@@ -2155,6 +2160,13 @@ class Viewport:
                 self.on_pick_extend(*self.pick(x, y))  # Shift+click: add or remove
             elif self.on_pick is not None:
                 self.on_pick(*self.pick(x, y))
+        elif kind == "pointer_down" and event.button == 2:
+            self._menu_press = (x, y)
+        elif kind == "pointer_up" and event.button == 2 and self._menu_press is not None:
+            dx, dy = x - self._menu_press[0], y - self._menu_press[1]
+            self._menu_press = None
+            if dx * dx + dy * dy <= CLICK_SLOP_PX * CLICK_SLOP_PX and not self._in_cube(x, y):
+                self._right_click(x, y)
         elif kind == "pointer_move" and self.on_hover is not None and not event.buttons:
             now = time.perf_counter()
             if now - self._last_hover >= HOVER_INTERVAL_S:
@@ -2163,6 +2175,24 @@ class Viewport:
                 self.on_hover(body_id)
                 if self.on_hover_face is not None:
                     self.on_hover_face(body_id, face)
+
+    def _right_click(self, x: float, y: float) -> None:
+        """Report what is under a right click (``on_menu``).
+
+        A click on the handles counts as one on the part they belong to, because they
+        are drawn over it.
+        """
+        if self.on_menu is None:
+            return
+        if self._gizmo_shown and self._handle_ids:
+            info = self._renderer.get_pick_info((x, y))
+            if self._part_of_gizmo(info.get("world_object")):
+                self.on_menu(self._handle_ids[-1], None, x, y)
+                return
+        name, _face = self._pick_raw(x, y)
+        if name is not None and name.startswith(PLATE_PREFIX) and self.on_pick_plate is not None:
+            self.on_pick_plate(int(name.removeprefix(PLATE_PREFIX)))
+        self.on_menu(*self.pick(x, y), x, y)
 
     def _draw(self) -> None:
         now = time.perf_counter()
