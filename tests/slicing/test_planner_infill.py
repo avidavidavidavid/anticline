@@ -5,6 +5,8 @@ from __future__ import annotations
 import functools
 import itertools
 from collections.abc import Mapping
+from types import SimpleNamespace
+from typing import cast
 
 import numpy as np
 import pytest
@@ -18,6 +20,7 @@ from anticline.model.body import Body, body_from_mesh
 from anticline.model.project import Plate
 from anticline.settings import BUILTIN_CATALOG
 from anticline.sim.collision import check_print
+from anticline.slicing import planner
 from anticline.slicing.planner import SliceResult, SliceSettings, slice_plate
 from anticline.toolpath.ir import Feature, Toolpath
 
@@ -719,6 +722,109 @@ def _thick(layer_h: float, top: int, thickness: float) -> Toolpath:
 
 def test_five_layers_of_point_two_make_one_mm_so_no_extra() -> None:
     assert _solid_top_layers(_thick(0.2, 5, 1.0)) == 5
+
+
+def _tall_box(name: str, x0: float, height: float) -> Body:
+    """A 10 x 10 mm box on the bed, ``height`` mm high, from x = ``x0``."""
+    return box(x0, 80, 10, 10, height, name)
+
+
+def _round_shell_settings() -> SliceSettings:
+    return settings_with(
+        sparse_infill_density_pct=15.0,
+        sparse_infill_pattern="grid",
+        layer_height_mm=0.2,
+        top_shell_layers=5,
+        bottom_shell_layers=3,
+        top_shell_thickness_mm=1.0,
+    )
+
+
+def _solid_top_layers_in(path: Toolpath, x_low: float, x_high: float) -> int:
+    """``_solid_top_layers`` for what is printed with its first point between two x values."""
+    layers = Layers(path)
+    inside = (layers.pos[:, 0] >= x_low) & (layers.pos[:, 0] <= x_high)
+    labels = sorted({int(v) for v in layers.label[inside].tolist()})
+    count = 0
+    for k in reversed(labels):
+        here = inside & (layers.label == k)
+        solid = np.isin(layers.feature[here], [int(f) for f in SOLID_FEATURES]).sum()
+        sparse = (layers.feature[here] == int(Feature.SPARSE_INFILL)).sum()
+        if sparse > 0 or solid == 0:
+            break
+        count += 1
+    return count
+
+
+def _volume_in(path: Toolpath, x_low: float, x_high: float) -> float:
+    """Plastic of the moves ending between two x values, mm3."""
+    inside = (path.pos[1:, 0] >= x_low) & (path.pos[1:, 0] <= x_high)
+    return float(path.segment_volumes()[inside].sum())
+
+
+def test_a_body_that_is_a_hair_under_its_height_still_gets_five_top_layers() -> None:
+    """34.6 mm is 34.599998 in single precision: five layers add up to 0.99999996 mm, which
+    is thick enough for a 1 mm shell, so no sixth solid layer is added."""
+    path = slice_plate(Plate(bodies=(_tall_box("tall", 80, 34.6),)), _round_shell_settings())
+    assert _solid_top_layers(path.toolpath) == 5
+
+
+def test_without_the_forgiveness_that_body_would_get_a_sixth_layer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Shows the test above checks the fix: with it switched off the bug is back."""
+    monkeypatch.setattr(planner, "SHELL_ROUNDING_MM", 1e-9)
+    path = slice_plate(Plate(bodies=(_tall_box("tall", 80, 34.6),)), _round_shell_settings())
+    assert _solid_top_layers(path.toolpath) == 6
+
+
+def test_a_body_gets_the_same_shell_alone_and_beside_a_taller_one() -> None:
+    config = _round_shell_settings()
+    alone = slice_plate(Plate(bodies=(_tall_box("a", 80, 34.6),)), config).toolpath
+    beside = slice_plate(
+        Plate(bodies=(_tall_box("a", 80, 34.6), _tall_box("b", 120, 36.0))), config
+    ).toolpath
+    assert _solid_top_layers_in(alone, 79.0, 91.0) == 5
+    assert _solid_top_layers_in(beside, 79.0, 91.0) == 5
+    assert _solid_top_layers_in(beside, 119.0, 131.0) == 5  # the exact one, as before
+    assert _volume_in(beside, 79.0, 91.0) == pytest.approx(_volume_in(alone, 79.0, 91.0), rel=1e-3)
+
+
+def test_a_shell_that_is_really_too_thin_still_gets_another_layer() -> None:
+    """Five layers of 0.19 mm are 0.95 mm, 0.05 short of 1 mm: a sixth is added."""
+    assert _solid_top_layers(_thick(0.19, 5, 1.0)) == 6
+
+
+def _jobs(thickness: float, count: int) -> list[planner._Job]:
+    layer = SimpleNamespace(thickness=thickness)
+    return cast("list[planner._Job]", [SimpleNamespace(layer=layer) for _ in range(count)])
+
+
+@pytest.mark.parametrize(
+    ("short_by_mm", "expected"),
+    [
+        (0.0, 5),
+        (planner.SHELL_ROUNDING_MM * 0.9, 5),
+        (planner.SHELL_ROUNDING_MM * 1.1, 6),
+        (0.05, 6),
+    ],
+)
+def test_a_shortfall_under_the_rounding_is_forgiven_and_over_it_is_not(
+    short_by_mm: float, expected: int
+) -> None:
+    config = _round_shell_settings()
+    members = _jobs((1.0 - short_by_mm) / 5.0, 12)
+    assert planner._top_shell_count(members, 0, config) == expected
+
+
+def test_the_rounding_that_is_forgiven_is_small() -> None:
+    assert 0.0 < planner.SHELL_ROUNDING_MM <= 0.01
+
+
+def test_the_count_stops_at_the_last_layer_of_the_series() -> None:
+    config = _round_shell_settings()
+    members = _jobs(0.01, 8)  # far too thin, and not enough layers above
+    assert planner._top_shell_count(members, 0, config) == len(members)
 
 
 def test_thickness_adds_layers_when_the_count_is_too_thin() -> None:
