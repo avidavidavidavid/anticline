@@ -1449,7 +1449,8 @@ def test_after_preset_change_drops_the_slice(
 
 
 def _output_enabled(win: window_module.MainWindow) -> bool:
-    return win.top_bar.output_button.isEnabled()
+    """Whether G-code can be exported (the button also opens the menu for the models)."""
+    return any(a.isEnabled() for a in win.top_bar.output_actions[:3])
 
 
 def _save_to(monkeypatch: pytest.MonkeyPatch, name: str) -> None:

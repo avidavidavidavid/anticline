@@ -100,8 +100,17 @@ OUTPUTS: Final = (
         "unheated, to watch the start sequence and motion safely. Unload the filament first.",
         True,
     ),
+    (
+        "Export models (STEP or STL)",
+        "Models",
+        "Save the parts on this plate as one STEP or STL file, placed as on the bed. No slicing "
+        "needed. STEP keeps the exact shapes of parts that came from CAD.",
+        True,
+    ),
     ("Send to printer", "Send", "Upload to a printer in your system config (phase 5).", False),
 )
+MODELS_OUTPUT: Final = 3
+"""Index of "Export models" in ``OUTPUTS``: the entry that doesn't need a slice."""
 
 
 SLICE_ALL_TOOLTIP: Final = (
@@ -385,7 +394,10 @@ class TopBar(QtWidgets.QWidget):
         self.output_button = QtWidgets.QToolButton(self)
         self.output_button.setObjectName("OutputButton")
         self.output_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.MenuButtonPopup)
-        self.output_button.setToolTip("Available after slicing. The arrow chooses the destination.")
+        self.output_button.setToolTip(
+            "G-code needs a sliced plate; the models can be exported any time. The arrow shows "
+            "every choice."
+        )
         menu = QtWidgets.QMenu(self.output_button)
         self.output_actions: list[QtGui.QAction] = []
         """One menu action per ``OUTPUTS`` entry; the window connects the live ones."""
@@ -455,6 +467,17 @@ class TopBar(QtWidgets.QWidget):
     def showEvent(self, event: QtGui.QShowEvent) -> None:  # noqa: N802
         super().showEvent(event)
         self.relayout()
+
+    def set_outputs(self, *, sliced: bool, models: bool) -> None:
+        """Enable what can be exported now.
+
+        Args:
+            sliced: A plate is sliced, so there is G-code to export.
+            models: The active plate has parts, so there are models to export.
+        """
+        for i, (action, entry) in enumerate(zip(self.output_actions, OUTPUTS, strict=True)):
+            action.setEnabled(entry[3] and (models if i == MODELS_OUTPUT else sliced))
+        self.output_button.setEnabled(sliced or models)
 
     def _apply_level(self, level: int) -> None:
         self.level = level

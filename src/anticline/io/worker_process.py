@@ -1,7 +1,7 @@
-"""Run an import worker as a contained child process (SEC-013).
+"""Run an import or export worker as a contained child process (SEC-013).
 
 Context:
-    The importer's worker parses untrusted files, so the parent must survive whatever
+    The workers parse untrusted files, so the parent must survive whatever
     it does. ``run_contained`` adds the limits the security audit asked for:
 
     - **the real interpreter, not the venv launcher**: ``sys._base_executable`` with
@@ -14,7 +14,8 @@ Context:
       tail is read back, never an unbounded pipe;
     - **quiet and minimal**: no console window, a small explicit environment, the
       temporary folder as working directory;
-    - a hard timeout, and a ``cancel`` event that stops the worker at once.
+    - a hard timeout, and a ``cancel`` event that stops the worker at once;
+    - optionally a cap on what it writes into its folder, so it can't fill the disk.
 
     Packaging note (S20): a frozen exe needs its own worker entry; this module assumes
     a normal Python installation or virtual environment.
@@ -22,16 +23,19 @@ Context:
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import importlib
 import os
+import shutil
 import site
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -40,6 +44,8 @@ DEFAULT_MEMORY_LIMIT: Final = 6 << 30
 """Most memory one worker may commit (6 GiB)."""
 POLL_S: Final = 0.2
 """How often a running worker's ``cancel`` event is looked at, seconds."""
+CLEANUP_S: Final = 1.0
+"""How long deleting a worker's folder is tried, seconds."""
 STDERR_TAIL_BYTES: Final = 4096
 
 _BOOTSTRAP: Final = (
@@ -71,6 +77,10 @@ class WorkerCancelledError(Exception):
     """``cancel`` was set while the worker ran; it was killed."""
 
 
+class WorkerOutputError(Exception):
+    """The worker wrote more than it may and was killed."""
+
+
 @dataclass(frozen=True, slots=True)
 class WorkerResult:
     """How the worker ended.
@@ -86,7 +96,9 @@ class WorkerResult:
 
 FROZEN_WORKER_FLAG: Final = "--anticline-worker"
 """First argument that makes a packaged ``Anticline.exe`` run a worker (S25)."""
-FROZEN_WORKER_MODULES: Final = frozenset({"anticline.io.import_worker"})
+FROZEN_WORKER_MODULES: Final = frozenset(
+    {"anticline.io.export_worker", "anticline.io.import_worker"}
+)
 """The only modules a packaged build will run as a worker (an allow-list)."""
 
 
@@ -251,19 +263,65 @@ def _posix_limits(memory_limit: int) -> Callable[[], None]:
     return apply
 
 
-def _wait(
-    process: subprocess.Popen[bytes], timeout_s: float, cancel: threading.Event | None
-) -> int:
-    """The exit code of ``process``; raises when its time is up or ``cancel`` is set."""
-    end = time.monotonic() + timeout_s
-    while True:
+@contextlib.contextmanager
+def working_folder(prefix: str, base: Path | None = None) -> Iterator[Path]:
+    """A temporary folder for one worker, deleted afterwards.
+
+    Context:
+        Windows lets go of a killed worker's files a moment after the process has ended
+        (0.03 s measured), so deleting is tried again for up to ``CLEANUP_S``. Whatever
+        is still held then stays behind.
+
+    Args:
+        prefix: Start of the folder's name.
+        base: Where to make it; None for the system's temporary folder.
+    """
+    folder = Path(tempfile.mkdtemp(prefix=prefix, dir=base))
+    try:
+        yield folder
+    finally:
+        end = time.monotonic() + CLEANUP_S
+        while folder.exists():
+            shutil.rmtree(folder, ignore_errors=True)
+            if time.monotonic() >= end:
+                break
+            if folder.exists():
+                time.sleep(0.02)
+
+
+def _folder_bytes(folder: Path) -> int:
+    """Size of the files directly in ``folder``, bytes (a file that just went counts as 0)."""
+    total = 0
+    for path in folder.iterdir():
         try:
-            return process.wait(timeout=max(0.0, min(POLL_S, end - time.monotonic())))
+            total += path.lstat().st_size
+        except OSError:
+            continue
+    return total
+
+
+def _wait(
+    process: subprocess.Popen[bytes],
+    timeout_s: float,
+    cancel: threading.Event | None,
+    folder: Path,
+    max_folder_bytes: int | None,
+) -> int:
+    """The exit code of ``process``; raises when it goes over a limit or ``cancel`` is set."""
+    end = time.monotonic() + timeout_s
+    code: int | None = None
+    while code is None:
+        try:
+            code = process.wait(timeout=max(0.0, min(POLL_S, end - time.monotonic())))
         except subprocess.TimeoutExpired:
             if cancel is not None and cancel.is_set():
                 raise WorkerCancelledError("stopped by the user") from None
             if time.monotonic() >= end:
                 raise WorkerTimeoutError(f"stopped after {timeout_s:g} s") from None
+        # Also once more after it ended: it may have written the most in its last moments.
+        if max_folder_bytes is not None and _folder_bytes(folder) > max_folder_bytes:
+            raise WorkerOutputError(f"wrote more than {max_folder_bytes} bytes")
+    return code
 
 
 def run_contained(
@@ -273,6 +331,7 @@ def run_contained(
     timeout_s: float,
     memory_limit: int = DEFAULT_MEMORY_LIMIT,
     cancel: threading.Event | None = None,
+    max_folder_bytes: int | None = None,
 ) -> WorkerResult:
     """Run ``command`` with a memory cap, a timeout and bounded output.
 
@@ -282,6 +341,8 @@ def run_contained(
         timeout_s: Longest the process may run.
         memory_limit: Most memory it may commit, bytes.
         cancel: Set it to stop the process early.
+        max_folder_bytes: Most it may write into ``cwd``, looked at every ``POLL_S``
+            seconds and when it ends, so a little more can land there. None for no limit.
 
     Returns:
         The exit code and the tail of its error output.
@@ -289,6 +350,7 @@ def run_contained(
     Raises:
         WorkerTimeoutError: If it ran longer than ``timeout_s`` (it is killed first).
         WorkerCancelledError: If ``cancel`` was set (it is killed first).
+        WorkerOutputError: If it wrote more than ``max_folder_bytes`` (it is killed first).
         OSError: If the process cannot be started or contained.
     """
     stderr_path = cwd / "worker.stderr"
@@ -315,7 +377,7 @@ def run_contained(
                     process.wait()
                     raise
             try:
-                returncode = _wait(process, timeout_s, cancel)
+                returncode = _wait(process, timeout_s, cancel, cwd, max_folder_bytes)
             except BaseException:  # out of time, cancelled, or Ctrl+C
                 if job is not None:
                     job.kill_all()

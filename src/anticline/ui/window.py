@@ -31,6 +31,13 @@ from anticline.core.debuglog import REPORT_FOLDER, current_ring
 from anticline.core.paths import local_data_dir, user_data_dir
 from anticline.core.session_dir import SessionDir
 from anticline.io.importer import ImportResult, ModelImportError, clean_text, import_file
+from anticline.io.model_export import (
+    MODEL_SUFFIXES,
+    ModelExport,
+    ModelExportError,
+    cad_source,
+    export_models,
+)
 from anticline.io.project_codec import (
     OpenedProject,
     apply_settings,
@@ -160,7 +167,7 @@ from anticline.ui.settings_view import SettingsView
 from anticline.ui.startup import DEV_MODELS_DIR, Startup
 from anticline.ui.theme import TOKENS, Tokens
 from anticline.ui.toolhead import clearance_cone_mesh, head_meshes, load_toolhead_model
-from anticline.ui.topbar import TopBar, svg_icon
+from anticline.ui.topbar import MODELS_OUTPUT, TopBar, svg_icon
 from anticline.ui.update_ui import UpdateChecker, UpdateNotice
 from anticline.ui.viewport import (
     ANCHOR_COLOR,
@@ -263,6 +270,20 @@ def _export_safely(
     try:
         return export_gcode_file(toolpath, machine, settings, plate, path, air_lift_mm)
     except PostError as exc:
+        return clean_text(str(exc), 2000)
+
+
+def _export_models_safely(
+    bodies: list[Body],
+    sources: dict[str, Path],
+    path: Path,
+    work_dir: Path,
+    cancel: threading.Event,
+) -> ModelExport | str:
+    """Write the models on the background thread; a message on failure."""
+    try:
+        return export_models(bodies, sources, path, work_dir=work_dir, cancel=cancel)
+    except ModelExportError as exc:
         return clean_text(str(exc), 2000)
 
 
@@ -720,13 +741,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.top_bar.slice_plate_action.triggered.connect(self.slice_now)
         self.top_bar.slice_all_action.triggered.connect(self.slice_all)
         QtGui.QShortcut(QtGui.QKeySequence("Ctrl+R"), self).activated.connect(self.slice_now)
-        # Export G-code: the output button's main part and the first menu entry.
-        self.top_bar.output_button.clicked.connect(self.export_gcode)
+        # Export G-code: the output button's main part (once sliced) and the first menu entry.
+        self.top_bar.output_button.clicked.connect(self._output_clicked)
         self.top_bar.output_actions[0].triggered.connect(self.export_gcode)
         self.top_bar.output_actions[1].triggered.connect(self.export_all_plates)
         self.top_bar.output_actions[2].triggered.connect(self.export_air_print)
+        self.top_bar.output_actions[MODELS_OUTPUT].triggered.connect(self.export_models)
         QtGui.QShortcut(QtGui.QKeySequence("Ctrl+E"), self).activated.connect(self.export_gcode)
-        self.top_bar.output_button.setEnabled(False)  # nothing to export until sliced
+        self.top_bar.set_outputs(sliced=False, models=False)
         # One background job at a time (import, open), polled from the UI thread.
         self._job: concurrent.futures.Future[Any] | None = None
         self._job_done: Callable[[Any], None] | None = None
@@ -2831,7 +2853,9 @@ class MainWindow(QtWidgets.QMainWindow):
             estimate box, the info card and the print head are about the active one; the
             other plates are shown complete.
         """
-        self.top_bar.output_button.setEnabled(bool(self._slices))
+        self.top_bar.set_outputs(
+            sliced=bool(self._slices), models=bool(printable_bodies(self.project.plate))
+        )
         self._show_left_out()
         project = self.project
         others = {i: self._slice_of(plate) for i, plate in enumerate(project.plates)}
@@ -2957,6 +2981,69 @@ class MainWindow(QtWidgets.QMainWindow):
             lambda outcome: self._exported(path, outcome, air, result.skipped_parts),
             f"Writing {clean_text(path.name, 80)}…",
         )
+
+    def _output_clicked(self) -> None:
+        """The Export button itself: G-code once something is sliced, else show the choices."""
+        if self._slices:
+            self.export_gcode()
+        else:
+            self.top_bar.output_button.showMenu()
+
+    def export_models(self) -> None:
+        """Save the active plate's parts as one STEP or STL file (Export models).
+
+        Context:
+            Owner, 2026-12-30. The parts are the ones slicing prints: visible solids, not
+            anchors or modifiers. STEP is offered first if any part came from a CAD file;
+            parts that did not are left out of it, and the message afterwards names them.
+        """
+        if self._job is not None:
+            return
+        title = "Export models"
+        project = self.project
+        bodies = printable_bodies(project.plate)
+        if not bodies:
+            warn(self, title, "There are no parts on this plate.")
+            return
+        sources, work_dir = dict(self._sources), self._session_dir
+        step, stl = "STEP, exact shapes (*.step *.stp)", "STL, triangles (*.stl)"
+        exact = any(cad_source(b, sources) is not None for b in bodies)
+        filters = [step, stl] if exact else [stl]
+        proposed = plate_gcode_path(
+            Path(self._export_stem() + (".step" if exact else ".stl")),
+            project.active,
+            len(project.plates),
+        )
+        name, chosen = QtWidgets.QFileDialog.getSaveFileName(
+            self, title, proposed.name, ";;".join(filters)
+        )
+        if not name:
+            return
+        path = Path(name)
+        if path.suffix.lower() not in MODEL_SUFFIXES:
+            path = path.with_name(path.name + (".stl" if chosen == stl else ".step"))
+        self._start_job(
+            lambda: _export_models_safely(bodies, sources, path, work_dir, self._job_cancel),
+            lambda outcome: self._models_exported(path, outcome),
+            f"Writing {clean_text(path.name, 80)}…",
+        )
+
+    def _models_exported(self, path: Path, outcome: ModelExport | str) -> None:
+        """Say what the model file holds, and which parts it leaves out."""
+        self.refresh_project()
+        title = "Export models"
+        if isinstance(outcome, str):
+            warn(self, title, outcome)
+            return
+        parts = "1 part" if outcome.parts == 1 else f"{outcome.parts} parts"
+        text = f"Saved {path.name} with {parts}."
+        if outcome.left_out:
+            names = clean_text(", ".join(outcome.left_out), 500)
+            text += (
+                f"\n\nLeft out, because they came from a mesh file and have no exact shape: "
+                f"{names}. Export as STL to include them."
+            )
+        inform(self, title, text)
 
     def _export_stem(self) -> str:
         """The proposed name of exported files, without a suffix."""

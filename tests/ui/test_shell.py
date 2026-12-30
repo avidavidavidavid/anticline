@@ -109,6 +109,7 @@ class TestTopBar:
             True,  # export G-code
             True,  # export all plates (ADR-0027)
             True,  # air-print test (S11)
+            True,  # export models (STEP or STL)
             False,  # send to printer (phase 5)
         ]
 

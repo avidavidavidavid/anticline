@@ -266,6 +266,12 @@ def _ids(project: Project) -> list[list[str]]:
     return [[b.id for b in p.bodies] for p in project.plates]
 
 
+def _gcode_exportable(win: window_module.MainWindow) -> bool:
+    """Whether any G-code entry of the Export menu is enabled (the button itself also opens
+    the menu for the models, which need no slice)."""
+    return any(a.isEnabled() for a in win.top_bar.output_actions[:3])
+
+
 def _can_undo(w: window_module.MainWindow) -> bool:
     # A call, so mypy doesn't carry a narrowed value across the window's changes.
     return w.history.can_undo
@@ -873,11 +879,11 @@ def test_the_output_button_is_enabled_while_any_plate_is_sliced(
     qtbot: QtBot, win: window_module.MainWindow
 ) -> None:
     _load(win, _project(_plate("a"), _plate("b")))
-    assert not win.top_bar.output_button.isEnabled()
+    assert not _gcode_exportable(win)
     _slice_plate(qtbot, win, 0)
-    assert win.top_bar.output_button.isEnabled()
+    assert _gcode_exportable(win)
     win.activate_plate(1)  # this plate has no slice, the other one does
-    assert win.top_bar.output_button.isEnabled()
+    assert _gcode_exportable(win)
 
 
 def test_editing_a_plate_keeps_the_slice_of_the_other(
@@ -890,7 +896,7 @@ def test_editing_a_plate_keeps_the_slice_of_the_other(
     assert win._slice_of(win.project.plates[0]) is None
     assert win._slice_of(win.project.plates[1]) is not None
     assert len(win._slices) == 1
-    assert win.top_bar.output_button.isEnabled()
+    assert _gcode_exportable(win)
 
 
 def test_undoing_an_edit_does_not_bring_back_a_dropped_slice(
@@ -927,7 +933,7 @@ def test_a_setting_change_drops_every_slice(qtbot: QtBot, win: window_module.Mai
     win.settings_view.values_changed.emit()
     assert win._slices == []
     assert _vp(win).toolpath is None
-    assert not win.top_bar.output_button.isEnabled()
+    assert not _gcode_exportable(win)
 
 
 def test_another_printer_drops_every_slice(qtbot: QtBot, win: window_module.MainWindow) -> None:
@@ -936,7 +942,7 @@ def test_another_printer_drops_every_slice(qtbot: QtBot, win: window_module.Main
     _slice_plate(qtbot, win, 1)
     win.machine_combo.setCurrentIndex(win.machine_combo.findData("p1s"))
     assert win._slices == []
-    assert not win.top_bar.output_button.isEnabled()
+    assert not _gcode_exportable(win)
 
 
 def test_a_plate_that_changes_while_it_is_sliced_gets_no_result(
@@ -976,7 +982,7 @@ def test_slice_all_slices_the_filled_plates_in_order_and_shows_preview(
     assert len(win._slices) == 3
     assert win._workspace == "Preview"
     assert win._slice is not None
-    assert win.top_bar.output_button.isEnabled()
+    assert _gcode_exportable(win)
 
 
 def test_slice_all_skips_empty_plates_and_plates_already_sliced(
@@ -1345,6 +1351,7 @@ def test_the_export_all_menu_entry_runs_export_all_plates(
     win: window_module.MainWindow, dialogs: _Dialogs
 ) -> None:
     _load(win, _project(Plate(), Plate()))
+    win.top_bar.output_actions[1].setEnabled(True)  # enabled once something is sliced
     win.top_bar.output_actions[1].trigger()
     assert "nothing on the plates" in dialogs.warned[0]
 
