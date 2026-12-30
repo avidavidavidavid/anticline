@@ -75,6 +75,7 @@ from anticline.slicing.paths import (
     zoned_walls,
 )
 from anticline.slicing.stack import StackAnchor, StackedField, build_stack
+from anticline.slicing.support_clash import SupportedParts, first_clash
 from anticline.slicing.support_solid import (
     fin_support_solid,
     grid_support_solid,
@@ -389,7 +390,8 @@ def slice_plate(
         SliceError: If there is nothing to print (also if every part is off the
             bed), a part floats above the bed, lies wholly below it or is taller
             than ``bed_mm``, a part isn't a closed solid, a balanced part overlaps
-            another, or an anchor can't be used (too steep, folding, not covering
+            another, supports would run into a part that is laid out separately,
+            or an anchor can't be used (too steep, folding, not covering
             its part, too close to the bed, or a case that comes in S16).
 
     Algorithm:
@@ -420,7 +422,9 @@ def slice_plate(
     flat_bodies = [b for b in flat_bodies if b.id not in moves]
     jobs: list[_Job] = []
     series: list[tuple[list[_Job], list[bool]]] = []
+    groups: list[tuple[str, Solid, list[_Job]]] = []  # what is laid out separately
     volume = 0.0
+    stop = _stopper(cancel)
     flat_solid: Solid | None = None
     if flat_bodies:
         flat_solid = _solid(flat_bodies)
@@ -431,9 +435,12 @@ def slice_plate(
         flat_jobs = [_Job(flat_solid, layer) for layer in flat_field.layers(float(hi[2]))]
         jobs.extend(flat_jobs)
         series.append((flat_jobs, [True] * len(flat_jobs)))
+        named = flat_bodies[0].name if len(flat_bodies) == 1 else "another part"
+        groups.append((named, flat_solid, flat_jobs))
         volume += flat_solid.volume
     placed: list[Solid] = [flat_solid] if flat_solid is not None else []
     for part in balanced:
+        stop()
         solid = _own_place(part, placed, "a balanced part has to be on its own")
         placed.append(solid)
         volume += solid.volume
@@ -445,8 +452,8 @@ def slice_plate(
         _mark_balanced(own_jobs, part, moves)
         jobs.extend(own_jobs)
         series.append((own_jobs, [True] * len(own_jobs)))
+        groups.append((part.name, solid, own_jobs))
     stacked: list[tuple[Solid, _PartStack, list[_Job]]] = []  # for supports (ADR-0019)
-    stop = _stopper(cancel)
     for part, anchor_bodies in anchored:
         stop()
         bent = _own_place(
@@ -455,6 +462,7 @@ def slice_plate(
             "overlapping parts with anchors can't be sliced yet (merge them into one part)",
         )
         placed.append(bent)
+        lying = bent  # where it is printed; below, a balanced part is seen at home
         if part.id in moves:
             home_part = _at_home(part)
             anchor_bodies = [
@@ -468,6 +476,7 @@ def slice_plate(
         stacked.append((bent, stack, main))
         jobs.extend(main + pieces)
         series.append((main, [True] * len(main)))
+        groups.append((part.name, lying, main))
         if pieces:
             # Flat pieces beside a zone: their neighbours past the zone's range are
             # the part's own layers there (classification context, not reprinted).
@@ -498,18 +507,23 @@ def slice_plate(
             stop()
             if settings.support_pattern == "fin":
                 # Fins are 3D bodies on every series (ADR-0018 on the ADR-0019 path).
-                blocked, done = _plan_field_supports(
+                blocked, done, _body = _plan_field_supports(
                     members[0].solid, None, members, settings, stop
                 )
                 support_blocked += blocked
                 support_skipped = support_skipped or not done
             else:
                 support_blocked += _plan_supports(members, settings)
+        columns: dict[int, Solid] = {}
         for part_solid, stack, main in stacked:
             stop()
-            blocked, done = _plan_field_supports(part_solid, stack, main, settings, stop)
+            blocked, done, columns[id(main)] = _plan_field_supports(
+                part_solid, stack, main, settings, stop
+            )
             support_blocked += blocked
             support_skipped = support_skipped or not done
+        stop()
+        _check_supports_apart(groups, columns)
     if settings.bridge_method == "wave_overhangs":
         for members, own in series:
             if not all(own):
@@ -587,6 +601,42 @@ def _mark_balanced(jobs: list[_Job], part: Body, moves: Mapping[str, BedMove]) -
     if part.balance is not None and part.id in moves:
         for job in jobs:
             job.move, job.widths = moves[part.id], part.balance.widths
+
+
+def _check_supports_apart(
+    groups: list[tuple[str, Solid, list[_Job]]], columns: Mapping[int, Solid]
+) -> None:
+    """Refuse a plate where supports would be printed into a part or into other supports.
+
+    Args:
+        groups: Name, solid where it is printed, and layers of everything that was laid
+            out separately.
+        columns: The support body of a group cut by curved layers, by ``id`` of its layers.
+
+    Raises:
+        SliceError: Naming the two parts.
+    """
+    if len(groups) < 2:
+        return
+    supported = []
+    for name, solid, jobs in groups:
+        if id(jobs) in columns:
+            body = columns[id(jobs)].moved(jobs[0].move if jobs else None)
+            supported.append(SupportedParts(name, solid, body))
+        else:
+            layers = [
+                (job.layer.section_z, job.support.area.moved(job.move))
+                for job in jobs
+                if job.support is not None
+            ]
+            supported.append(SupportedParts(name, solid, layers=tuple(layers)))
+    clash = first_clash(supported)
+    if clash is not None:
+        first, second = sorted(clash, key=lambda name: name == "another part")
+        raise SliceError(
+            f"{first} and {second} are too close together: the supports of one would run into "
+            "the other. Move them apart, or turn supports off."
+        )
 
 
 TRAVEL_SAMPLE_MM: Final = 1.0
@@ -988,7 +1038,7 @@ def _plan_field_supports(
     main: list[_Job],
     settings: SliceSettings,
     stop: Callable[[], None] | None = None,
-) -> tuple[float, bool]:
+) -> tuple[float, bool, Solid]:
     """Supports for an anchored part, cut with the part's own layers (ADR-0019).
 
     Args:
@@ -1001,7 +1051,8 @@ def _plan_field_supports(
 
     Returns:
         (support footprint dropped because it would stand on the part, mm2;
-        False when supports could not be built for this part, so the UI warns).
+        False when supports could not be built for this part, so the UI warns;
+        the body the supports were cut from, empty if there are none).
 
     Context:
         "The layer field everywhere" (owner, 2026-12-12). The support solid is
@@ -1021,8 +1072,8 @@ def _plan_field_supports(
     if settings.support_pattern not in ("grid", "fin"):
         if len(overhang_triangles(part, settings.support_threshold_angle_deg)):
             log.warning("tree supports on parts with anchors are not built yet (ADR-0019)")
-            return 0.0, False
-        return 0.0, True
+            return 0.0, False, Solid.union([])
+        return 0.0, True, Solid.union([])
     done = True
     if (
         stack is not None
@@ -1041,7 +1092,7 @@ def _plan_field_supports(
     else:
         built = grid_support_solid(part, settings.support_threshold_angle_deg)
     if built.solid.is_empty:
-        return built.blocked_mm2, done
+        return built.blocked_mm2, done, built.solid
     zone = built.solid
     if stack is not None:
         bottom, top = stack.zone_range
@@ -1058,7 +1109,7 @@ def _plan_field_supports(
             )
     except SliceError as exc:
         log.warning("supports for an anchored part skipped: %s", exc)
-        return built.blocked_mm2, False
+        return built.blocked_mm2, False, Solid.union([])
     outlines = [job.outline if job.outline is not None else Region.empty() for job in main]
     layers = layers_from_cuts(
         cuts,
@@ -1075,7 +1126,7 @@ def _plan_field_supports(
         job.support = dataclasses.replace(layer, hollow=True) if fins and layer else layer
     if fins and settings.fin_foot_mm > 0.0:
         _fin_feet(main, settings)
-    return built.blocked_mm2, done
+    return built.blocked_mm2, done, built.solid
 
 
 def _fin_feet(main: list[_Job], settings: SliceSettings) -> None:
