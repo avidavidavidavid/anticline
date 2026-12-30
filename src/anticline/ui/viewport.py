@@ -169,6 +169,11 @@ ESTIMATE_PAD_PX: Final = 9.0
 """Space between the estimate box's border and its text, px."""
 VIOLATION_COLOR: Final = (1.0, 0.15, 0.15)
 VIOLATION_SIZE_PX: Final = 9.0
+CENTER_SIZE_PX: Final = 20.0
+"""Size of a part's center-of-mass mark, logical px; the whole plate's is larger."""
+PLATE_CENTER_SIZE_PX: Final = 32.0
+CENTER_LINE_COLOR: Final = (1.0, 0.75, 0.2, 0.9)
+"""The line from a center of mass straight down to the bed."""
 """Unsafe spots in Preview (S10): bright red dots, drawn over the toolpath."""
 WARMUP_POSITION: Final = (0.0, 0.0, -100_000.0)
 """Where the print head is drawn while warming up: far outside any view, mm."""
@@ -253,6 +258,29 @@ def color_range(toolpaths: Iterable[Toolpath], color_by: str) -> tuple[float, fl
     if not ends:
         return None
     return min(float(e.min()) for e in ends), max(float(e.max()) for e in ends)
+
+
+def center_of_mass_symbol(size: int = 64) -> NDArray[np.uint8]:
+    """The usual center-of-mass mark, a circle in black and white quarters.
+
+    Args:
+        size: Width and height, px.
+
+    Returns:
+        RGBA, uint8 (size, size, 4), see-through outside the circle, with smooth edges.
+    """
+    axis = np.arange(size) + 0.5 - size / 2.0
+    x, y = np.meshgrid(axis, axis)
+    radius = np.hypot(x, y)
+    outer = size / 2.0 - 1.0
+    # Within one pixel of an edge the value goes evenly from 0 to 1.
+    white = np.clip(x + 0.5, 0.0, 1.0) * np.clip(y + 0.5, 0.0, 1.0)
+    white += np.clip(0.5 - x, 0.0, 1.0) * np.clip(0.5 - y, 0.0, 1.0)
+    ring = np.clip(radius - 0.86 * outer + 0.5, 0.0, 1.0)  # a dark rim around it all
+    image = np.zeros((size, size, 4), dtype=np.uint8)
+    image[..., :3] = np.rint(255.0 * (0.06 + 0.94 * white * (1.0 - ring)))[..., None]
+    image[..., 3] = np.rint(255.0 * np.clip(outer - radius + 0.5, 0.0, 1.0))
+    return image
 
 
 def segment_count(toolpath: Toolpath) -> int:
@@ -1076,6 +1104,7 @@ class Viewport:
         self._drawing: ToolpathDrawing | None = None
         self._other_drawings: dict[int, ToolpathDrawing] = {}
         self._violation_points: Any = None
+        self._center_marks: Any = None  # centers of mass in Preview (set_centers)
         # The print head and its clearance cone (S6): a group whose origin is the
         # nozzle tip, moved to the "Show up to" point in Preview.
         self._toolhead_group: Any = gfx.Group()
@@ -1676,6 +1705,52 @@ class Viewport:
             gfx.PointsMaterial(color=VIOLATION_COLOR, size=VIOLATION_SIZE_PX),
         )
         self._toolpath_group.add(self._violation_points)
+
+    def set_centers(
+        self, parts: NDArray[np.float64], plate: NDArray[np.float64] | None = None
+    ) -> None:
+        """Mark centers of mass on the active plate in Preview; no points clear them.
+
+        Context:
+            Owner, 2026-12-30: the first step of balancing parts. The marks are the usual
+            quartered circle, drawn over everything because a center of mass is inside
+            its part (or in a hole of it). A line down to the bed shows where it is.
+
+        Args:
+            parts: Each part's center, mm, bed coordinates (k, 3).
+            plate: The center of all parts together, drawn larger; None leaves it out.
+        """
+        if self._center_marks is not None:
+            self._toolpath_group.remove(self._center_marks)
+            self._center_marks = None
+        sets = [(np.asarray(parts, dtype=np.float64).reshape(-1, 3), CENTER_SIZE_PX)]
+        if plate is not None:
+            sets.append((np.asarray(plate, dtype=np.float64).reshape(-1, 3), PLATE_CENTER_SIZE_PX))
+        sets = [(points, size) for points, size in sets if len(points)]
+        if not sets:
+            return
+        group = gfx.Group()
+        points = np.concatenate([p for p, _size in sets])
+        lines = np.repeat(points, 2, axis=0)
+        lines[1::2, 2] = 0.0
+        group.add(
+            gfx.Line(
+                gfx.Geometry(positions=lines.astype(np.float32)),
+                gfx.LineSegmentMaterial(thickness=1.5, color=CENTER_LINE_COLOR, depth_test=False),
+                render_order=5,
+            )
+        )
+        sprite = gfx.Texture(center_of_mass_symbol(), dim=2)
+        for marks, size in sets:
+            group.add(
+                gfx.Points(
+                    gfx.Geometry(positions=marks.astype(np.float32)),
+                    gfx.PointsSpriteMaterial(sprite=sprite, size=size, depth_test=False),
+                    render_order=6,
+                )
+            )
+        self._center_marks = group
+        self._toolpath_group.add(group)
 
     def set_toolhead(
         self,

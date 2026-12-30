@@ -26,6 +26,7 @@ import numpy as np
 from numpy.typing import NDArray
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from anticline.balance.mass import Mass, part_masses, total_mass
 from anticline.core.debuglog import REPORT_FOLDER, current_ring
 from anticline.core.paths import local_data_dir, user_data_dir
 from anticline.core.session_dir import SessionDir
@@ -235,6 +236,8 @@ AIR_PRINT_LIFT_MM: Final = 10.0
 """How far the S11 air-print test raises the print above the plate, mm."""
 PASTE_GAP_MM: Final = 5.0
 """Space between a pasted copy and the body it was copied from, mm."""
+CENTER_LINES: Final = 8
+"""Parts whose center of mass the Preview card lists; the marks show all of them."""
 PREVIEW_COLOR_CHOICES: Final = (
     ("feature", "Color: feature"),
     ("height", "Color: bead height"),
@@ -317,6 +320,38 @@ def unsafe_points(sliced: PlateSlice | None) -> NDArray[np.float64]:
     report = sliced.report if sliced is not None else None
     bad = [v.position for v in report.violations] if report is not None else []
     return np.array(bad, dtype=np.float64).reshape(-1, 3)
+
+
+def center_lines(
+    parts: Sequence[tuple[str, Mass]], density_g_cm3: float, flow_ratio: float
+) -> list[str]:
+    """The Preview card's text on centers of mass (owner, 2026-12-30).
+
+    Args:
+        parts: Each printed part's name and mass.
+        density_g_cm3: The filament's density.
+        flow_ratio: The filament's flow ratio.
+
+    Returns:
+        A heading, the whole plate if there are several parts, then each part with its
+        weight; at most ``CENTER_LINES`` parts.
+    """
+    if not parts:
+        return []
+
+    def line(name: str, mass: Mass) -> str:
+        x, y, z = mass.center_mm
+        weight = mass.weight_g(density_g_cm3, flow_ratio)
+        return f"{clean_text(name, 28)}: X {x:.2f}  Y {y:.2f}  Z {z:.2f} mm, {weight:.1f} g"
+
+    lines = ["Center of mass, from the bed's front left corner:"]
+    whole = total_mass([mass for _name, mass in parts])
+    if len(parts) > 1 and whole is not None:
+        lines.append(line("Whole plate", whole))
+    lines += [line(name, mass) for name, mass in parts[:CENTER_LINES]]
+    if len(parts) > CENTER_LINES:
+        lines.append(f"and {len(parts) - CENTER_LINES} more parts")
+    return lines
 
 
 def estimate_lines(estimate: PrintEstimate, plate: str = "") -> list[str]:
@@ -2375,6 +2410,19 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         self.toolhead_button.toggled.connect(self._toolhead_toggled)
         bar.row.addWidget(self.toolhead_button)
+        self.center_button = QtWidgets.QToolButton(bar)
+        self.center_button.setText("Center of mass")
+        self.center_button.setCheckable(True)
+        self.center_button.setAutoRaise(True)
+        self.center_button.setToolTip(
+            "Show where the weight of each part and of the whole plate is centered, worked "
+            "out from the printed lines (walls and infill as sliced, without brim and "
+            "supports). The large mark is the whole plate."
+        )
+        self.center_button.toggled.connect(self._centers_toggled)
+        bar.row.addWidget(self.center_button)
+        self._masses: tuple[PlateSlice, list[Mass | None]] | None = None
+        """The active slice's part masses, once worked out (``_part_masses``)."""
         self._toolhead_loaded = False
         self._toolhead_model: list[TriMesh] = []  # the A1 mini CAD head, once loaded
         # Optional start-up preload (owner, 2026-12-05: the first open stalled).
@@ -2388,6 +2436,51 @@ class MainWindow(QtWidgets.QMainWindow):
         # The estimate box goes below the bar, which can reach the top-right corner.
         bar_bottom = VIEWPORT_INSET + bar.sizeHint().height() - 2 * SHADOW_MARGIN
         self.viewport.set_estimate_top(bar_bottom + VIEWPORT_INSET)
+
+    def _centers_toggled(self, _on: bool) -> None:
+        """Show or hide the centers of mass (the Preview bar's button)."""
+        self._show_centers()
+        if self._workspace == "Preview":
+            self.viewport.set_info(self._preview_card())
+
+    def _part_masses(self) -> list[tuple[Body, Mass]]:
+        """The active slice's parts with their masses, worked out when first needed.
+
+        Context:
+            About a second for a plate of a million moves, so it isn't done for every
+            slice, only while "Center of mass" is on.
+        """
+        sliced = self._shown
+        if sliced is None:
+            return []
+        bodies = printable_bodies(Plate(bodies=sliced.bodies))
+        if self._masses is None or self._masses[0] is not sliced:
+            self._masses = (sliced, part_masses(sliced.result.toolpath, bodies))
+        found = zip(bodies, self._masses[1], strict=True)
+        return [(body, mass) for body, mass in found if mass is not None]
+
+    def _show_centers(self) -> None:
+        """Mark the active plate's centers of mass, if "Center of mass" is on."""
+        masses = [m for _body, m in self._part_masses()] if self.center_button.isChecked() else []
+        whole = total_mass(masses) if len(masses) > 1 else None
+        self.viewport.set_centers(
+            np.array([m.center_mm for m in masses], dtype=np.float64).reshape(-1, 3),
+            whole.center_mm if whole is not None else None,
+        )
+
+    def _center_lines(self) -> list[str]:
+        """The card's lines on the centers of mass, if "Center of mass" is on."""
+        if not self.center_button.isChecked():
+            return []
+        try:
+            post = PostSettings.from_values(self.session.resolved().values)
+        except TypeError:  # the settings can't be used; slicing says so
+            return []
+        return center_lines(
+            [(body.name, mass) for body, mass in self._part_masses()],
+            post.filament_density_g_cm3,
+            post.flow_ratio,
+        )
 
     def set_color_mode(self, mode: str) -> None:
         """Recolour the Preview toolpath (``COLOR_MODES``), keeping the Show-up-to point."""
@@ -2678,15 +2771,17 @@ class MainWindow(QtWidgets.QMainWindow):
         self.viewport.set_violations(
             unsafe_points(sliced), {i: unsafe_points(s) for i, s in there.items()}
         )
+        changed = sliced is not self._shown
+        self._shown = sliced
+        self._show_centers()
         estimate = sliced.estimate if sliced is not None else None
         plate = project.plate_label(project.active) if len(project.plates) > 1 else ""
         self.viewport.set_estimate(
             estimate_lines(estimate, plate) if estimate is not None else None
         )
-        if sliced is self._shown:  # the slider stays where it was
+        if not changed:  # the slider stays where it was
             self.viewport.show_up_to(self.preview_slider.value())
             return
-        self._shown = sliced
         count = self.viewport.toolpath_segment_count
         self.preview_slider.blockSignals(True)
         self.preview_slider.setRange(0, count)
@@ -2933,6 +3028,7 @@ class MainWindow(QtWidgets.QMainWindow):
             *self._flow_lines(result),
             *support_lines(result),
             *self._safety_lines(),
+            *self._center_lines(),
         ]
 
     def _flow_lines(self, result: SliceResult) -> list[str]:

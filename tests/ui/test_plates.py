@@ -58,6 +58,9 @@ class _FakeViewport:
         self.estimates: list[list[str] | None] = []
         self.cuts: list[int] = []
 
+    def set_centers(self, *_args: Any) -> None:
+        pass
+
     def set_plates(self, labels: Any, active: int = 0) -> None:
         self.plates.append((tuple(labels), active))
 

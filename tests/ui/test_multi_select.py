@@ -65,6 +65,9 @@ class _FakeViewport:
     def set_machine(self, *_args: Any) -> None:
         pass
 
+    def set_centers(self, *_args: Any) -> None:
+        pass
+
     def set_plates(self, *_args: Any) -> None:
         pass
 
