@@ -27,6 +27,7 @@ import scipy.sparse.csgraph  # type: ignore[import-untyped]
 from numpy.typing import NDArray
 
 from anticline.model.body import Body
+from anticline.model.transform import BedMove
 
 MERGE_DECIMALS: Final = 5
 """Vertices equal after rounding to this many decimals (1e-5 mm) are merged."""
@@ -108,6 +109,15 @@ class Region:
         join = manifold3d.JoinType.Round if round_joins else manifold3d.JoinType.Miter
         result = self.cross_section.offset(delta_mm, join, MITER_LIMIT)
         return Region(result)
+
+    def moved(self, move: BedMove | None) -> Region:
+        """The region after a turn and a shift along the bed; None changes nothing."""
+        if move is None:
+            return self
+        matrix = np.array(
+            [[move.cos, -move.sin, move.shift[0]], [move.sin, move.cos, move.shift[1]]]
+        )
+        return Region(self.cross_section.transform(matrix))
 
     def simplify(self, tolerance_mm: float) -> Region:
         """Drop vertices that move the outline by less than ``tolerance_mm``.
@@ -222,6 +232,15 @@ class Solid:
     def section(self, z_mm: float) -> Region:
         """The solid's cross-section on the plane z = ``z_mm``."""
         return Region(self.manifold.slice(z_mm))
+
+    def moved(self, move: BedMove | None) -> Solid:
+        """The solid after a turn and a shift along the bed; None changes nothing."""
+        if move is None:
+            return self
+        matrix = np.eye(3, 4)
+        matrix[:2, :2] = [[move.cos, -move.sin], [move.sin, move.cos]]
+        matrix[:2, 3] = move.shift
+        return Solid(self.manifold.transform(matrix))
 
     def trimmed(self, z_lo: float | None = None, z_hi: float | None = None) -> Solid:
         """The part of the solid between the planes z = ``z_lo`` and z = ``z_hi``, mm.
