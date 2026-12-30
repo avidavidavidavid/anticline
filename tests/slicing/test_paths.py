@@ -22,6 +22,7 @@ from anticline.slicing.paths import (
     _clip_loop,
     _join_open_pieces,
     bead_spacing,
+    finite_heights,
     gyroid_paths,
     island_paths,
     island_walls,
@@ -30,6 +31,7 @@ from anticline.slicing.paths import (
     scanline_fill,
     sparse_fill,
     start_loop_near,
+    zero_lines,
     zoned_walls,
 )
 from anticline.toolpath.ir import bead_area
@@ -129,6 +131,72 @@ def test_fill_lines_align_across_calls() -> None:
 def test_fill_empty_region() -> None:
     """An empty region gives a (0, 2, 2) array."""
     assert scanline_fill(Region.empty(), 0.4, 0.3).shape == (0, 2, 2)
+
+
+def _across(segs: NDArray[np.float64], angle: float) -> NDArray[np.float64]:
+    """Where each segment lies across the line direction ``angle``, mm."""
+    return -math.sin(angle) * segs[:, 0, 0] + math.cos(angle) * segs[:, 0, 1]
+
+
+def test_fill_offset_zero_is_the_old_result() -> None:
+    region = Region.from_polygons([rect(1.3, 0.7, 13, 9)])
+    plain = scanline_fill(region, 0.5, 0.4)
+    np.testing.assert_array_equal(scanline_fill(region, 0.5, 0.4, offset_mm=0.0), plain)
+
+
+def test_fill_offset_of_one_spacing_gives_the_same_lines() -> None:
+    region = Region.from_polygons([rect(1.3, 0.7, 13, 9)])
+    plain = scanline_fill(region, 0.5, 0.4)
+    moved = scanline_fill(region, 0.5, 0.4, offset_mm=0.5)
+    assert moved.shape == plain.shape
+    np.testing.assert_allclose(moved, plain, atol=1e-9)
+
+
+def test_fill_offset_moves_lines_to_the_left_of_their_direction() -> None:
+    """Direction +X: left is +Y, so the lines (at multiples of 1 mm) move up by 0.25."""
+    region = Region.from_polygons([rect(0, 0.1, 10, 4)])
+    segs = scanline_fill(region, 1.0, 0.0, offset_mm=0.25)
+    assert sorted({round(float(a[1]), 6) for a, _ in segs}) == [0.25, 1.25, 2.25, 3.25]
+
+
+@given(
+    angle=st.floats(0.0, math.pi),
+    spacing=st.floats(0.3, 2.0),
+    offset=st.floats(-50.0, 50.0),
+)
+def test_fill_lines_sit_at_multiples_of_the_spacing_plus_the_offset(
+    angle: float, spacing: float, offset: float
+) -> None:
+    """Also for negative and large offsets: nothing is lost at the region's ends."""
+    region = Region.from_polygons([rect(2.0, 3.0, 20.0, 15.0)])
+    segs = scanline_fill(region, spacing, angle, offset_mm=offset)
+    assert len(segs) > 0
+    steps = (_across(segs, angle) - offset) / spacing
+    assert np.abs(steps - np.rint(steps)).max() < 1e-6
+    # Every line of the region is there: as many as without the offset, give or take one.
+    plain = scanline_fill(region, spacing, angle)
+    lines_plain = len(np.unique(np.rint(_across(plain, angle) / spacing)))
+    assert abs(len(np.unique(np.rint(steps))) - lines_plain) <= 1
+    total = float(np.linalg.norm(segs[:, 1] - segs[:, 0], axis=1).sum())
+    assert abs(total * spacing - region.area) <= spacing * 2 * (20.0 + 15.0)
+
+
+@given(offset=st.floats(-1000.0, 1000.0))
+def test_fill_with_a_big_offset_is_the_same_as_the_offset_modulo_the_spacing(
+    offset: float,
+) -> None:
+    region = Region.from_polygons([rect(0, 0, 12, 8)])
+    spacing = 0.7
+    a = scanline_fill(region, spacing, 0.2, offset_mm=offset)
+    b = scanline_fill(region, spacing, 0.2, offset_mm=offset % spacing)
+    assert a.shape == b.shape
+    np.testing.assert_allclose(a, b, atol=1e-6)
+
+
+def test_fill_offset_beyond_the_region_gives_no_lines_only_if_there_is_no_room() -> None:
+    region = Region.from_polygons([rect(0, 0, 10, 0.3)])
+    assert scanline_fill(region, 5.0, 0.0, offset_mm=0.1).shape == (1, 2, 2)
+    assert scanline_fill(region, 5.0, 0.0, offset_mm=3.0).shape == (0, 2, 2)
 
 
 @pytest.mark.parametrize("spacing", [0.0, -0.4, math.nan, math.inf])
@@ -376,7 +444,7 @@ def directions(segments: NDArray[np.float64]) -> NDArray[np.float64]:
     return np.mod(np.arctan2(delta[:, 1], delta[:, 0]), math.pi)
 
 
-@pytest.mark.parametrize("pattern", ["grid", "rectilinear", "gyroid"])
+@pytest.mark.parametrize("pattern", ["grid", "rectilinear", "gyroid", "cubic"])
 @pytest.mark.parametrize("density", [0.0, -0.1])
 def test_sparse_no_density_gives_no_lines(pattern: str, density: float) -> None:
     """Density 0 (or less) draws nothing."""
@@ -384,7 +452,7 @@ def test_sparse_no_density_gives_no_lines(pattern: str, density: float) -> None:
     assert out.shape == (0, 2, 2)
 
 
-@pytest.mark.parametrize("pattern", ["grid", "rectilinear", "gyroid"])
+@pytest.mark.parametrize("pattern", ["grid", "rectilinear", "gyroid", "cubic"])
 def test_sparse_empty_region_gives_no_lines(pattern: str) -> None:
     """An empty region draws nothing."""
     assert sparse(Region.empty(), pattern=pattern).shape == (0, 2, 2)
@@ -451,9 +519,10 @@ def test_sparse_deposited_share_matches_density(pattern: str, density: float) ->
     assert share == pytest.approx(density, rel=0.15)
 
 
-def test_sparse_gyroid_currently_equals_grid() -> None:
-    """Gyroid falls back to the grid drawing for now."""
-    np.testing.assert_allclose(sparse(pattern="gyroid"), sparse(pattern="grid"), atol=1e-12)
+@pytest.mark.parametrize("pattern", ["gyroid", "cubic"])
+def test_sparse_height_dependent_patterns_fall_back_to_grid(pattern: str) -> None:
+    """Gyroid and cubic need the layer's height, so here they are drawn as the grid."""
+    np.testing.assert_allclose(sparse(pattern=pattern), sparse(pattern="grid"), atol=1e-12)
 
 
 @pytest.mark.parametrize("pattern", ["grid", "rectilinear"])
@@ -607,6 +676,74 @@ def test_gyroid_tolerates_nan_height_outside_region() -> None:
     paths = gyroid_paths(region, width_mm=WIDTH, density=0.15, z_of=z_of)
     assert paths
     assert np.isfinite(_all_points(paths)).all()
+
+
+def test_finite_heights_leaves_known_heights_alone() -> None:
+    z = np.array([1.0, 2.0, 3.5])
+    np.testing.assert_array_equal(finite_heights(z), z)
+
+
+def test_finite_heights_fills_unknown_ones_with_the_mean_of_the_rest() -> None:
+    z = np.array([1.0, np.nan, 3.0, np.inf, -np.inf])
+    np.testing.assert_allclose(finite_heights(z), [1.0, 2.0, 3.0, 2.0, 2.0])
+    assert np.isnan(z[1])  # the input is not changed
+
+
+def test_finite_heights_with_none_known_gives_zeros() -> None:
+    out = finite_heights(np.full(4, np.nan))
+    np.testing.assert_array_equal(out, np.zeros(4))
+    assert finite_heights(np.zeros(0)).shape == (0,)
+
+
+@given(st.lists(st.one_of(st.floats(-100, 100), st.just(math.nan)), min_size=1, max_size=30))
+def test_finite_heights_is_always_finite_and_keeps_the_known(values: list[float]) -> None:
+    z = np.array(values)
+    out = finite_heights(z)
+    assert np.isfinite(out).all()
+    known = np.isfinite(z)
+    np.testing.assert_array_equal(out[known], z[known])
+
+
+def test_zero_lines_with_two_functions_traces_both_separately() -> None:
+    region = Region.from_polygons([rect(0, 0, 10, 10)])
+
+    def fields(nodes: NDArray[np.float64]) -> list[NDArray[np.float64]]:
+        return [nodes[:, 0] - 3.2, nodes[:, 1] - 6.3]  # a vertical and a horizontal line
+
+    lines = zero_lines(region, cell_mm=0.5, fields=fields)
+    assert len(lines) == 2  # crossing, but not joined
+    vertical = [p for p in lines if np.ptp(p[:, 0]) < 1e-9]
+    horizontal = [p for p in lines if np.ptp(p[:, 1]) < 1e-9]
+    assert len(vertical) == len(horizontal) == 1
+    np.testing.assert_allclose(vertical[0][:, 0], 3.2, atol=1e-9)
+    np.testing.assert_allclose(horizontal[0][:, 1], 6.3, atol=1e-9)
+    assert _length(vertical) == pytest.approx(10.0, abs=0.5)
+    assert _length(horizontal) == pytest.approx(10.0, abs=0.5)
+
+
+def test_zero_lines_of_two_functions_are_the_lines_of_each_alone() -> None:
+    region = Region.from_polygons([rect(0, 0, 10, 10)])
+
+    def first(nodes: NDArray[np.float64]) -> NDArray[np.float64]:
+        out: NDArray[np.float64] = nodes[:, 0] - 3.2
+        return out
+
+    def second(nodes: NDArray[np.float64]) -> NDArray[np.float64]:
+        out: NDArray[np.float64] = nodes[:, 1] - 6.3
+        return out
+
+    both = zero_lines(region, cell_mm=0.5, fields=lambda n: [first(n), second(n)])
+    one = zero_lines(region, cell_mm=0.5, fields=lambda n: [first(n)])
+    two = zero_lines(region, cell_mm=0.5, fields=lambda n: [second(n)])
+    assert len(both) == len(one) + len(two)
+    for expected, got in zip([*one, *two], both, strict=True):
+        np.testing.assert_allclose(got, expected)
+
+
+def test_zero_lines_without_functions_or_region_is_empty() -> None:
+    region = Region.from_polygons([rect(0, 0, 10, 10)])
+    assert zero_lines(region, cell_mm=0.5, fields=lambda n: []) == []
+    assert zero_lines(Region.empty(), cell_mm=0.5, fields=lambda n: [n[:, 0]]) == []
 
 
 def test_order_paths_empty() -> None:

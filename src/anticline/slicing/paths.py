@@ -334,8 +334,9 @@ def _clip_loop(points: NDArray[np.float64], keep: Region, wall: int) -> list[Loo
     ]
 
 
-SPARSE_PATTERNS: Final = ("grid", "rectilinear", "gyroid")
-"""Sparse infill patterns the catalog offers (gyroid: ``gyroid_paths``)."""
+SPARSE_PATTERNS: Final = ("cubic", "grid", "rectilinear", "gyroid")
+"""Sparse infill patterns the catalog offers. Cubic is in ``slicing.cubic``, gyroid is
+``gyroid_paths``."""
 GYROID_LENGTH_PER_AREA: Final = 2.75
 """Length of a gyroid slice's zero lines per unit area at period 1 (measured, varies
 about ±14% with height). Line width × length / area = density, so the period for a
@@ -360,8 +361,9 @@ def sparse_fill(
         width_mm: Line width, mm.
         density: Share of the area filled, 0..1 (0 gives no lines).
         pattern: ``"rectilinear"`` (one direction per layer, turning 90° each
-            layer) or ``"grid"`` (both directions every layer). ``"gyroid"`` is
-            curved and drawn by ``gyroid_paths``; here it falls back to grid.
+            layer) or ``"grid"`` (both directions every layer). ``"cubic"`` and
+            ``"gyroid"`` depend on the layer's height and are drawn by
+            ``cubic_paths`` and ``gyroid_paths``; here they fall back to grid.
         angle_rad: The layer's base direction, radians from +X.
         layer_index: The layer's index in its field; turns rectilinear lines.
 
@@ -390,18 +392,21 @@ def sparse_fill(
     return np.concatenate([first, second])
 
 
-def scanline_fill(region: Region, spacing_mm: float, angle_rad: float) -> NDArray[np.float64]:
+def scanline_fill(
+    region: Region, spacing_mm: float, angle_rad: float, *, offset_mm: float = 0.0
+) -> NDArray[np.float64]:
     """Parallel fill lines clipped to ``region``.
 
     Args:
         region: Where fill centre lines may run.
         spacing_mm: Distance between neighbouring lines, mm (> 0).
         angle_rad: Line direction, radians from +X.
+        offset_mm: Moves all lines sideways, to the left of their direction, mm.
 
     Returns:
         Segments, mm, float64 (n, 2, 2), ordered line by line. Lines sit at
         multiples of ``spacing_mm`` across the direction (measured from the
-        origin), so layers with the same angle line up.
+        origin) plus ``offset_mm``, so layers with the same angle line up.
 
     Algorithm:
         Rotate the outlines by ``-angle`` so the lines are horizontal. For every
@@ -424,11 +429,11 @@ def scanline_fill(region: Region, spacing_mm: float, angle_rad: float) -> NDArra
     ends = np.concatenate([np.roll(p, -1, axis=0) @ to_local.T for p in polygons])
     lo = np.minimum(starts[:, 1], ends[:, 1])
     hi = np.maximum(starts[:, 1], ends[:, 1])
-    first = math.ceil(lo.min() / spacing_mm)
-    last = math.floor(hi.max() / spacing_mm)
+    first = math.ceil((lo.min() - offset_mm) / spacing_mm)
+    last = math.floor((hi.max() - offset_mm) / spacing_mm)
     if last < first:
         return np.zeros((0, 2, 2))
-    ys = np.arange(first, last + 1) * spacing_mm
+    ys = np.arange(first, last + 1) * spacing_mm + offset_mm
     crosses = (ys[:, None] >= lo[None, :]) & (ys[:, None] < hi[None, :])
     line, edge = np.nonzero(crosses)
     if len(line) == 0:

@@ -123,7 +123,7 @@ class BodyDoc(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=T
     """What the layers do below it (ADR-0013); optional, so older files load."""
     infill_density_pct: Annotated[float, msgspec.Meta(ge=0.0, le=100.0)] | None = None
     """A modifier's sparse infill density inside it, percent (S19); None keeps the plate's."""
-    infill_pattern: Literal["grid", "rectilinear", "gyroid"] | None = None
+    infill_pattern: Literal["cubic", "grid", "rectilinear", "gyroid"] | None = None
     """A modifier's sparse infill pattern inside it (S19); None keeps the plate's."""
     wall_loops: Annotated[int, msgspec.Meta(ge=0, le=100)] | None = None
     """A modifier's wall count inside it (S19); None keeps the plate's."""
