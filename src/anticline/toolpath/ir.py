@@ -277,6 +277,11 @@ class ToolpathBuilder:
         return here
 
     @property
+    def rows(self) -> int:
+        """How many rows the toolpath has so far."""
+        return self._rows
+
+    @property
     def last_layer(self) -> float:
         """The layer label of the last move added (NaN before the first, or unlabelled)."""
         return self._layer[-1] if self._layer else math.nan
