@@ -25,7 +25,6 @@ from __future__ import annotations
 import os
 import re
 import stat
-import tempfile
 import threading
 import unicodedata
 from dataclasses import dataclass
@@ -51,6 +50,7 @@ from anticline.io.worker_process import (
     WorkerTimeoutError,
     run_contained,
     worker_command,
+    working_folder,
 )
 
 SUPPORTED_SUFFIXES: Final = tuple(CAD_SUFFIXES) + MESH_SUFFIXES
@@ -178,7 +178,7 @@ def read_worker_output(
             import is larger than the caps.
     """
     try:
-        manifest_path = _checked_array_path_like(folder, "manifest.json")
+        manifest_path = checked_worker_file(folder, "manifest.json")
         data = read_bounded(manifest_path, max_bytes=1 << 20)
         manifest = decode_json(_MANIFEST_DECODER, data, source="import manifest", max_bytes=1 << 20)
     except JsonFileError as exc:
@@ -214,8 +214,12 @@ def read_worker_output(
     return ImportResult(source, up_axis, tuple(bodies), warnings)
 
 
-def _checked_array_path_like(folder: Path, name: str) -> Path:
-    """A fixed-name worker file (manifest/error) that must be a plain file, not a link."""
+def checked_worker_file(folder: Path, name: str) -> Path:
+    """A file with a fixed name that a worker wrote; it must be a plain file, not a link.
+
+    Raises:
+        JsonFileError: If it is missing or not a plain file.
+    """
     path = folder / name
     try:
         info = os.lstat(path)
@@ -226,9 +230,10 @@ def _checked_array_path_like(folder: Path, name: str) -> Path:
     return path
 
 
-def _worker_error(folder: Path) -> str | None:
+def worker_error(folder: Path) -> str | None:
+    """Why a worker failed (its ``error.json``), safe to show, or None if it didn't say."""
     try:
-        path = _checked_array_path_like(folder, "error.json")
+        path = checked_worker_file(folder, "error.json")
         report = decode_json(
             _ERROR_DECODER, read_bounded(path, max_bytes=8192), source="error", max_bytes=8192
         )
@@ -279,8 +284,7 @@ def import_file(
         raise ModelImportError(
             f"{label}: not a regular file, or larger than {MAX_INPUT_BYTES >> 20} MiB"
         )
-    with tempfile.TemporaryDirectory(prefix="anticline-import-", ignore_cleanup_errors=True) as tmp:
-        folder = Path(tmp)
+    with working_folder("anticline-import-") as folder:
         command = worker_command("anticline.io.import_worker", [str(source), str(folder), up_axis])
         try:
             result = run_contained(
@@ -301,7 +305,7 @@ def import_file(
                 f"{label}: the import worker could not be started ({exc})"
             ) from exc
         if result.returncode != 0:
-            message = _worker_error(folder)
+            message = worker_error(folder)
             if message:
                 raise ModelImportError(f"{label}: {message}")
             tail = clean_text(
