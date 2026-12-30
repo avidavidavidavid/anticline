@@ -101,7 +101,7 @@ Every feature, with the **phase** and **stage** where it is built. Stage numbers
 | ✅ Travel moves, retraction, nearest-neighbour ordering | 1 / S7 | Z-hop travels and nearest-neighbour ordering in the planner; retraction is added by the G-code writer. Done 2026-12-05 (`74a0eaf`, `ff6798b`) |
 | ✅ Short travels on curved layers go straight; lifted travels clear the layer's crest | 2 / S20 | Fixed the corner blobs in the S17 prints (92 lift moves per curved layer down to 19). Done 2026-12-06 (`931322f`, `3b12c5d`). Owner checked by reprint 2026-12-06: thick sides now 0.02–0.05 mm over (were 0.30–0.40) |
 | ✅ Wall count; top and bottom shells that follow layer surfaces | 2 / S19 | A layer's area is sparse only where covered by all shell layers above and below in the part's own list; TOP_SURFACE and BOTTOM_SURFACE features. Done 2026-12-05 (`d01e30e`) |
-| ✅ Sparse infill: rectilinear, grid, gyroid | 2 / S19 | Gyroid is evaluated in 3D on each layer's own surface, so it stays continuous across curved layers (`1b9faa0`). Infill keeps one direction through blends (`d219654`). Done 2026-12-05 / 2026-12-06 |
+| ✅ Sparse infill: cubic (default), grid, rectilinear, gyroid | 2 / S19 | Cubic (owner, 2026-12-30): three directions of lines that make cubes standing on a corner, cut at each layer's own height, so they go on through curved layers and never cross in the same place twice in a row (`f406d28`). Gyroid is evaluated in 3D on each layer's own surface, so it stays continuous across curved layers (`1b9faa0`). Infill keeps one direction through blends (`d219654`). Done 2026-12-05 / 2026-12-06, cubic 2026-12-30 |
 | ✅ Solid-line direction on curved layers, internal bridges, shell thickness (ADR-0012) | 2 / S19 | Curved layers alternate the solid-line direction; solid over sparse infill prints as an internal bridge at 50 mm/s; top shell at least 1.0 mm. Fixed the nozzle dragging on a gyroid Fade-to-top part. Done 2026-12-06 (`8860ddc`). Owner checked 2026-12-06 (bridges with alternating directions) |
 | ✅ Region-based infill v0 (modifier volumes) | 2 / S19 | Modifier volumes change infill density and pattern inside them. Done 2026-12-06 (`e8bffa8`, `b1705e5`, `8b2a6c5`) |
 | ✅ Modifier wall count, seamless, with U-turn joins at modifier edges | 2 / S19 | Extra inner walls appear only inside the modifier, no wall along its boundary; the loops end at its edge and U-turn endcaps join the pieces, for both more and fewer walls. Done 2026-12-06 (`ef71e50`, `08bdcb8`; owner request) |
@@ -265,6 +265,21 @@ Fixed one at a time. Each is tracked in [test-prints/print-quality.md](test-prin
 | Primitive creator (solids) | 4 (first) | Owner (2026-12-06): start Phase 4 with it; quick, and it helps testing. Anchor surfaces came first (row above). Boxes, cylinders and similar shapes for modifiers and parts, without a STEP file |
 | ✅ Time and volume estimates shown in the viewport | 2.5 (second) | Owner (2026-12-06): a box at the top right of the viewport. After a slice, Preview shows a bordered box: print time, filament weight and length, and volume, from `estimate_print`, so they match the exported file's header. Time counts the moves only (no heat-up or levelling). Done 2026-12-07 (`2c40f4b`, `828e70b`) |
 | Settings panel stays visible while the main window is resized | After the MVP | Owner hands-on 2026-12-05: resizing the window makes the floating panel disappear. Low priority |
+
+## Balancing parts that spin
+
+Owner (2026-12-30): parts such as spinning weapons of small combat robots have to be balanced. Design agreed the same day, see [PLAN](PLAN.md) and [ADR-0030](adr/0030-balancing-parts-that-spin.md).
+
+| Feature | Phase / stage | Notes |
+|---|---|---|
+| ✅ Center of mass of each part and of the whole plate in Preview | 4 | `anticline.balance.mass`: worked out from the printed lines, so walls and infill count as they are printed; brim and support don't. **Center of mass** in the Preview bar shows the marks (the whole plate's is blue), the card lists position and weight. Checked against a separate reading of the G-code: the same to 0.001 mm. Done 2026-12-30 |
+| Axis from a cylindrical face | 4 | Fitted to the triangles, so it works for STEP and STL. The finder is built (`anticline.balance.axis`, 2026-12-30); clicking a face comes with the Balance view |
+| ✅ Right-click menu in Prepare | 4 | On a part: lay this face flat, mark it as an anchor, drop to plate, copy, duplicate, delete. On the bed: paste, select all, import, plates. A right-click selects the part, unless it is one of several selected ones. Done 2026-12-30 |
+| **Balance…** in the right-click menu, in a view of its own | 4 | Only that part is shown. Offset and wobble before and after; the measurement is built (`anticline.balance.spin`, 2026-12-30) |
+| Balance with infill | 4 | Add weight, take weight away, both, or aim for a weight. Order agreed with the owner: thicker and thinner infill lines first, then split cubes, then extra walls on part of the outline, later and as an option. Turns with the part, is saved with it, and says when it is out of date |
+| Balance by moving a loose hub inside a part | 4 | The overlap is cut from one of the two. No limit on the distance, which is shown |
+| Other ways to set the axis | 4 | Dragged with the gizmo, two points, a face and a point, a face's normal at its center, where two anchor planes meet |
+| Validation print with a known imbalance | 4 | Before anyone relies on the numbers |
 
 ## Phase 4 items still open
 

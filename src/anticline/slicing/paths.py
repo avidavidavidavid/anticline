@@ -15,7 +15,7 @@ Context:
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -334,8 +334,9 @@ def _clip_loop(points: NDArray[np.float64], keep: Region, wall: int) -> list[Loo
     ]
 
 
-SPARSE_PATTERNS: Final = ("grid", "rectilinear", "gyroid")
-"""Sparse infill patterns the catalog offers (gyroid: ``gyroid_paths``)."""
+SPARSE_PATTERNS: Final = ("cubic", "grid", "rectilinear", "gyroid")
+"""Sparse infill patterns the catalog offers. Cubic is in ``slicing.cubic``, gyroid is
+``gyroid_paths``."""
 GYROID_LENGTH_PER_AREA: Final = 2.75
 """Length of a gyroid slice's zero lines per unit area at period 1 (measured, varies
 about ±14% with height). Line width × length / area = density, so the period for a
@@ -360,8 +361,9 @@ def sparse_fill(
         width_mm: Line width, mm.
         density: Share of the area filled, 0..1 (0 gives no lines).
         pattern: ``"rectilinear"`` (one direction per layer, turning 90° each
-            layer) or ``"grid"`` (both directions every layer). ``"gyroid"`` is
-            curved and drawn by ``gyroid_paths``; here it falls back to grid.
+            layer) or ``"grid"`` (both directions every layer). ``"cubic"`` and
+            ``"gyroid"`` depend on the layer's height and are drawn by
+            ``cubic_paths`` and ``gyroid_paths``; here they fall back to grid.
         angle_rad: The layer's base direction, radians from +X.
         layer_index: The layer's index in its field; turns rectilinear lines.
 
@@ -390,18 +392,21 @@ def sparse_fill(
     return np.concatenate([first, second])
 
 
-def scanline_fill(region: Region, spacing_mm: float, angle_rad: float) -> NDArray[np.float64]:
+def scanline_fill(
+    region: Region, spacing_mm: float, angle_rad: float, *, offset_mm: float = 0.0
+) -> NDArray[np.float64]:
     """Parallel fill lines clipped to ``region``.
 
     Args:
         region: Where fill centre lines may run.
         spacing_mm: Distance between neighbouring lines, mm (> 0).
         angle_rad: Line direction, radians from +X.
+        offset_mm: Moves all lines sideways, to the left of their direction, mm.
 
     Returns:
         Segments, mm, float64 (n, 2, 2), ordered line by line. Lines sit at
         multiples of ``spacing_mm`` across the direction (measured from the
-        origin), so layers with the same angle line up.
+        origin) plus ``offset_mm``, so layers with the same angle line up.
 
     Algorithm:
         Rotate the outlines by ``-angle`` so the lines are horizontal. For every
@@ -424,11 +429,11 @@ def scanline_fill(region: Region, spacing_mm: float, angle_rad: float) -> NDArra
     ends = np.concatenate([np.roll(p, -1, axis=0) @ to_local.T for p in polygons])
     lo = np.minimum(starts[:, 1], ends[:, 1])
     hi = np.maximum(starts[:, 1], ends[:, 1])
-    first = math.ceil(lo.min() / spacing_mm)
-    last = math.floor(hi.max() / spacing_mm)
+    first = math.ceil((lo.min() - offset_mm) / spacing_mm)
+    last = math.floor((hi.max() - offset_mm) / spacing_mm)
     if last < first:
         return np.zeros((0, 2, 2))
-    ys = np.arange(first, last + 1) * spacing_mm
+    ys = np.arange(first, last + 1) * spacing_mm + offset_mm
     crosses = (ys[:, None] >= lo[None, :]) & (ys[:, None] < hi[None, :])
     line, edge = np.nonzero(crosses)
     if len(line) == 0:
@@ -555,38 +560,78 @@ def gyroid_paths(
     Algorithm:
         The gyroid sin X cos Y + sin Y cos Z + sin Z cos X = 0, with X = 2πx/P
         (likewise Y, Z) and period P = ``GYROID_LENGTH_PER_AREA`` · w / density, is
-        sampled on a grid over the region (cells of ``GYROID_CELL_SHARE`` · w) at
-        the layer's height, and its zero lines are traced cell by cell (marching
-        squares; saddles split by the cell centre's sign). Pieces whose middle lies
-        outside the region are dropped. The rest are joined at shared cell edges
-        into polylines.
-
-    Complexity:
-        O(cells) vectorized; the joining walks each piece once.
+        evaluated at the layer's height, and its ``zero_lines`` are traced on cells of
+        ``GYROID_CELL_SHARE`` · w.
     """
     if density <= 0.0 or region.is_empty:
         return []
-    density = min(density, 1.0)
-    period = GYROID_LENGTH_PER_AREA * width_mm / density
+    a = 2.0 * math.pi / (GYROID_LENGTH_PER_AREA * width_mm / min(density, 1.0))
+
+    def field(nodes: NDArray[np.float64]) -> list[NDArray[np.float64]]:
+        return [_gyroid(a * nodes[:, 0], a * nodes[:, 1], a * finite_heights(z_of(nodes)))]
+
+    return zero_lines(region, cell_mm=GYROID_CELL_SHARE * width_mm, fields=field)
+
+
+def finite_heights(z: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Heights with those that aren't known replaced by the mean of the rest (0 if none is).
+
+    A curved layer has no height outside its own surface, but the sampling grid of
+    ``zero_lines`` reaches a little past the area. Lines there are dropped anyway.
+    """
+    z = np.asarray(z, dtype=np.float64)
+    known = np.isfinite(z)
+    filled: NDArray[np.float64] = np.where(known, z, float(z[known].mean()) if known.any() else 0.0)
+    return filled
+
+
+def zero_lines(
+    region: Region,
+    *,
+    cell_mm: float,
+    fields: Callable[[NDArray[np.float64]], Sequence[NDArray[np.float64]]],
+) -> list[NDArray[np.float64]]:
+    """The lines inside ``region`` on which a function is zero, as polylines float64 (k, 2).
+
+    Context:
+        How infill that is defined in 3D (gyroid, cubic) is drawn on a layer: the
+        function is evaluated at the layer's own height, flat or curved, so the
+        pattern goes on without a jump from one layer to the next.
+
+    Args:
+        region: Where lines may run.
+        cell_mm: Size of the sampling grid's cells, mm. Two lines closer than that
+            are not told apart.
+        fields: Values at points (n, 2) -> one array (n,) per function. Several
+            functions share the grid, but their lines are traced separately, so
+            they may cross.
+
+    Algorithm:
+        Marching squares on a grid over the region (saddles split by the sign at the
+        cell's centre). Pieces whose middle lies outside the region are dropped, so
+        a line can end up to half a cell past the edge. The rest are joined at
+        shared cell edges into polylines.
+
+    Complexity:
+        O(cells) per function, vectorized; the joining walks each piece once.
+    """
     polygons = region.polygons()
+    if not polygons:
+        return []
     corners = np.concatenate(polygons)
     lo, hi = corners.min(axis=0), corners.max(axis=0)
-    cell = GYROID_CELL_SHARE * width_mm
-    nx = max(2, int(np.ceil((hi[0] - lo[0]) / cell)) + 1)
-    ny = max(2, int(np.ceil((hi[1] - lo[1]) / cell)) + 1)
-    xs = lo[0] + cell * np.arange(nx)
-    ys = lo[1] + cell * np.arange(ny)
+    nx = max(2, int(np.ceil((hi[0] - lo[0]) / cell_mm)) + 1)
+    ny = max(2, int(np.ceil((hi[1] - lo[1]) / cell_mm)) + 1)
+    xs = lo[0] + cell_mm * np.arange(nx)
+    ys = lo[1] + cell_mm * np.arange(ny)
     gx, gy = np.meshgrid(xs, ys)  # (ny, nx)
-    nodes = np.column_stack([gx.ravel(), gy.ravel()])
-    z = np.asarray(z_of(nodes), dtype=np.float64)
-    z = np.where(np.isfinite(z), z, float(np.nanmean(z)) if np.isfinite(z).any() else 0.0)
-    a = 2.0 * math.pi / period
-    f = _gyroid(a * nodes[:, 0], a * nodes[:, 1], a * z).reshape(ny, nx)
-    segments, ends = _march(f, xs, ys)
-    if len(segments) == 0:
-        return []
-    keep = _points_in(segments.mean(axis=1), polygons)
-    return _chain(segments[keep], ends[keep])
+    lines: list[NDArray[np.float64]] = []
+    for values in fields(np.column_stack([gx.ravel(), gy.ravel()])):
+        segments, ends = _march(values.reshape(ny, nx), xs, ys)
+        if len(segments):
+            keep = _points_in(segments.mean(axis=1), polygons)
+            lines += _chain(segments[keep], ends[keep])
+    return lines
 
 
 def _gyroid(

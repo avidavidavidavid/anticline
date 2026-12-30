@@ -128,6 +128,12 @@ def test_a_dense_gyroid_modifier_gives_more_sparse_line_on_its_side() -> None:
     assert left > 1.5 * right  # 60 % against 15 %: clearly denser, not marginally
 
 
+def test_a_dense_cubic_modifier_gives_more_sparse_line_on_its_side() -> None:
+    result = _with_modifier(60.0, "cubic")
+    left, right = side_length(result, "left"), side_length(result, "right")
+    assert left > 1.5 * right  # 60 % against 15 %: clearly denser, not marginally
+
+
 def test_a_dense_modifier_adds_material_over_the_plain_part() -> None:
     plain = _plain(15.0, "grid").toolpath.deposited_volume()
     modified = _with_modifier(60.0, "gyroid").toolpath.deposited_volume()

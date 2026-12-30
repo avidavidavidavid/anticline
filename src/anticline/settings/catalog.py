@@ -218,12 +218,14 @@ BUILTIN_SETTINGS: tuple[SettingDef, ...] = (
         label="Sparse infill pattern",
         group=Group.STRENGTH,
         scope=_P,
-        default="grid",
-        choices=("grid", "rectilinear", "gyroid"),
-        choice_labels=("Grid", "Rectilinear", "Gyroid"),
+        default="cubic",
+        choices=("cubic", "grid", "rectilinear", "gyroid"),
+        choice_labels=("Cubic", "Grid", "Rectilinear", "Gyroid"),
         help=(
-            "The shape of the interior fill. Grid is fast and strong in X and Y; rectilinear is "
-            "the fastest; gyroid is strong in every direction and quiet to print."
+            "The shape of the interior fill. Cubic is strong in every direction, and its lines "
+            "cross in a different place on every layer; grid is fast and strong in X and Y; "
+            "rectilinear has one direction per layer; gyroid is strong in every direction and "
+            "quiet to print, but slower."
         ),
     ),
     # Support (process)

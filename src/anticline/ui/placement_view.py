@@ -129,6 +129,7 @@ ANCHOR_BEFORE_CHOICES: Final = (
 """(mode value, label) for the Before-anchor dropdown (owner, 2026-12-06; ADR-0013)."""
 
 INFILL_PATTERN_CHOICES: Final = (
+    ("cubic", "Cubic"),
     ("grid", "Grid"),
     ("rectilinear", "Rectilinear"),
     ("gyroid", "Gyroid"),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import itertools
 from collections.abc import Mapping
 
 import numpy as np
@@ -419,10 +420,10 @@ def test_from_values_reads_the_new_keys() -> None:
 
 
 def test_from_values_catalog_defaults_for_the_new_keys() -> None:
-    """The catalog defaults are 15 % grid, 5 top and 3 bottom layers."""
+    """The catalog defaults are 15 % cubic, 5 top and 3 bottom layers."""
     s = settings_with()
     assert s.sparse_infill_density_pct == 15.0
-    assert s.sparse_infill_pattern == "grid"
+    assert s.sparse_infill_pattern == "cubic"
     assert (s.top_shell_layers, s.bottom_shell_layers) == (5, 3)
 
 
@@ -465,6 +466,55 @@ def test_gyroid_box_passes_the_export_gate(a1_mini: MachineConfig) -> None:
 def test_gyroid_on_roof_follows_curved_layers(dev_bodies: tuple[Body, Body]) -> None:
     """Sparse rows of a curved layer are not all at one z (they sit on the layer surface)."""
     result = slice_plate(roof_plate(dev_bodies[1]), sparse_settings(15.0, "gyroid"))
+    layers = Layers(result.toolpath)
+    spans = [
+        float(np.ptp(rows[:, 2]))
+        for k in layers.labels
+        if len(rows := layers.rows(k, Feature.SPARSE_INFILL)) > 0
+    ]
+    assert spans
+    assert max(spans) > 0.1
+
+
+# --------------------------------------------------------- cubic
+
+
+def test_cubic_box_sparse_rows_stay_inside() -> None:
+    layers = Layers(_slice_box(15.0, "cubic", 5, 3).toolpath)
+    rows = np.concatenate([layers.rows(k, Feature.SPARSE_INFILL) for k in layers.labels])
+    assert len(rows) > 0
+    assert rows[:, 0].min() > 80.0
+    assert rows[:, 0].max() < 100.0
+    assert rows[:, 1].min() > 80.0
+    assert rows[:, 1].max() < 100.0
+
+
+def test_cubic_volume_close_to_grid() -> None:
+    cubic = _slice_box(15.0, "cubic", 5, 3).toolpath.deposited_volume()
+    grid = _slice_box(15.0, "grid", 5, 3).toolpath.deposited_volume()
+    assert cubic == pytest.approx(grid, rel=0.10)
+
+
+def test_cubic_sparse_lines_on_successive_layers_are_not_in_the_same_place() -> None:
+    layers = Layers(_slice_box(15.0, "cubic", 5, 3).toolpath)
+    infill = [k for k in layers.labels if len(layers.rows(k, Feature.SPARSE_INFILL)) > 0]
+    assert len(infill) >= 4
+    for a, b in itertools.pairwise(infill):
+        first = {tuple(p) for p in np.round(layers.rows(a, Feature.SPARSE_INFILL)[:, :2], 2)}
+        second = {tuple(p) for p in np.round(layers.rows(b, Feature.SPARSE_INFILL)[:, :2], 2)}
+        assert len(first & second) < 0.2 * min(len(first), len(second))
+
+
+@pytest.mark.slow
+def test_cubic_box_passes_the_export_gate(a1_mini: MachineConfig) -> None:
+    report = check_print(_slice_box(15.0, "cubic", 5, 3).toolpath, a1_mini)
+    assert report.ok, report.violations[:3]
+
+
+@pytest.mark.slow
+def test_cubic_on_roof_follows_curved_layers(dev_bodies: tuple[Body, Body]) -> None:
+    """Sparse rows of a curved layer are not all at one z (they sit on the layer surface)."""
+    result = slice_plate(roof_plate(dev_bodies[1]), sparse_settings(15.0, "cubic"))
     layers = Layers(result.toolpath)
     spans = [
         float(np.ptp(rows[:, 2]))

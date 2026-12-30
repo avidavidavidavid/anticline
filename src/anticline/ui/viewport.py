@@ -169,6 +169,15 @@ ESTIMATE_PAD_PX: Final = 9.0
 """Space between the estimate box's border and its text, px."""
 VIOLATION_COLOR: Final = (1.0, 0.15, 0.15)
 VIOLATION_SIZE_PX: Final = 9.0
+CENTER_SIZE_PX: Final = 20.0
+"""Size of a part's center-of-mass mark, logical px; the whole plate's is larger."""
+PLATE_CENTER_SIZE_PX: Final = 32.0
+CENTER_COLOR: Final = (1.0, 1.0, 1.0)
+"""The light quarters of a part's mark."""
+PLATE_CENTER_COLOR: Final = (0.25, 0.65, 1.0)
+"""The same for the whole plate: blue, so it isn't taken for a part's (owner, 2026-12-30)."""
+CENTER_LINE_COLOR: Final = (1.0, 0.75, 0.2, 0.9)
+"""The line from a center of mass straight down to the bed."""
 """Unsafe spots in Preview (S10): bright red dots, drawn over the toolpath."""
 WARMUP_POSITION: Final = (0.0, 0.0, -100_000.0)
 """Where the print head is drawn while warming up: far outside any view, mm."""
@@ -253,6 +262,33 @@ def color_range(toolpaths: Iterable[Toolpath], color_by: str) -> tuple[float, fl
     if not ends:
         return None
     return min(float(e.min()) for e in ends), max(float(e.max()) for e in ends)
+
+
+def center_of_mass_symbol(
+    size: int = 64, color: tuple[float, float, float] = CENTER_COLOR
+) -> NDArray[np.uint8]:
+    """The usual center-of-mass mark, a circle in black and white quarters.
+
+    Args:
+        size: Width and height, px.
+        color: What the white quarters are filled with instead, RGB 0..1.
+
+    Returns:
+        RGBA, uint8 (size, size, 4), see-through outside the circle, with smooth edges.
+    """
+    axis = np.arange(size) + 0.5 - size / 2.0
+    x, y = np.meshgrid(axis, axis)
+    radius = np.hypot(x, y)
+    outer = size / 2.0 - 1.0
+    # Within one pixel of an edge the value goes evenly from 0 to 1.
+    white = np.clip(x + 0.5, 0.0, 1.0) * np.clip(y + 0.5, 0.0, 1.0)
+    white += np.clip(0.5 - x, 0.0, 1.0) * np.clip(0.5 - y, 0.0, 1.0)
+    ring = np.clip(radius - 0.86 * outer + 0.5, 0.0, 1.0)  # a dark rim around it all
+    image = np.zeros((size, size, 4), dtype=np.uint8)
+    light = (white * (1.0 - ring))[..., None]
+    image[..., :3] = np.rint(255.0 * (0.06 + (np.asarray(color) - 0.06) * light))
+    image[..., 3] = np.rint(255.0 * np.clip(outer - radius + 0.5, 0.0, 1.0))
+    return image
 
 
 def segment_count(toolpath: Toolpath) -> int:
@@ -1076,6 +1112,7 @@ class Viewport:
         self._drawing: ToolpathDrawing | None = None
         self._other_drawings: dict[int, ToolpathDrawing] = {}
         self._violation_points: Any = None
+        self._center_marks: Any = None  # centers of mass in Preview (set_centers)
         # The print head and its clearance cone (S6): a group whose origin is the
         # nozzle tip, moved to the "Show up to" point in Preview.
         self._toolhead_group: Any = gfx.Group()
@@ -1114,6 +1151,10 @@ class Viewport:
         """Like ``on_hover``, with the triangle under the pointer too (anchor preview)."""
         self.on_pick_plate: Callable[[int], None] | None = None
         """Called after a left click on the empty bed of a plate that isn't active."""
+        self.on_menu: Callable[[str | None, int | None, float, float], None] | None = None
+        """Called after a right click (not a drag) with the body id and triangle, or Nones,
+        and the place in the canvas, logical px. On the bed of another plate,
+        ``on_pick_plate`` comes first."""
         self._anchor_preview: tuple[str, NDArray[np.bool_]] | None = None
         self._anchor_preview_token = 0
         self._last_bodies: tuple[Sequence[Body], str | Sequence[str] | None, float | None] = (
@@ -1122,6 +1163,7 @@ class Viewport:
             None,
         )
         self._press: tuple[float, float] | None = None
+        self._menu_press: tuple[float, float] | None = None  # the same, right button
         self._last_hover = 0.0
         self._renderer.add_event_handler(
             self._pointer, "pointer_down", "pointer_up", "pointer_move", "wheel"
@@ -1677,6 +1719,54 @@ class Viewport:
         )
         self._toolpath_group.add(self._violation_points)
 
+    def set_centers(
+        self, parts: NDArray[np.float64], plate: NDArray[np.float64] | None = None
+    ) -> None:
+        """Mark centers of mass on the active plate in Preview; no points clear them.
+
+        Context:
+            Owner, 2026-12-30: the first step of balancing parts. The marks are the usual
+            quartered circle, drawn over everything because a center of mass is inside
+            its part (or in a hole of it). A line down to the bed shows where it is.
+
+        Args:
+            parts: Each part's center, mm, bed coordinates (k, 3).
+            plate: The center of all parts together, drawn larger and in blue; None leaves
+                it out.
+        """
+        if self._center_marks is not None:
+            self._toolpath_group.remove(self._center_marks)
+            self._center_marks = None
+        sets = [(np.asarray(parts, dtype=np.float64).reshape(-1, 3), CENTER_SIZE_PX, CENTER_COLOR)]
+        if plate is not None:
+            whole = np.asarray(plate, dtype=np.float64).reshape(-1, 3)
+            sets.append((whole, PLATE_CENTER_SIZE_PX, PLATE_CENTER_COLOR))
+        sets = [entry for entry in sets if len(entry[0])]
+        if not sets:
+            return
+        group = gfx.Group()
+        points = np.concatenate([p for p, _size, _color in sets])
+        lines = np.repeat(points, 2, axis=0)
+        lines[1::2, 2] = 0.0
+        group.add(
+            gfx.Line(
+                gfx.Geometry(positions=lines.astype(np.float32)),
+                gfx.LineSegmentMaterial(thickness=1.5, color=CENTER_LINE_COLOR, depth_test=False),
+                render_order=5,
+            )
+        )
+        for marks, size, color in sets:
+            sprite = gfx.Texture(center_of_mass_symbol(color=color), dim=2)
+            group.add(
+                gfx.Points(
+                    gfx.Geometry(positions=marks.astype(np.float32)),
+                    gfx.PointsSpriteMaterial(sprite=sprite, size=size, depth_test=False),
+                    render_order=6,
+                )
+            )
+        self._center_marks = group
+        self._toolpath_group.add(group)
+
     def set_toolhead(
         self,
         model: Sequence[TriMesh] | HeadLook,
@@ -2080,6 +2170,13 @@ class Viewport:
                 self.on_pick_extend(*self.pick(x, y))  # Shift+click: add or remove
             elif self.on_pick is not None:
                 self.on_pick(*self.pick(x, y))
+        elif kind == "pointer_down" and event.button == 2:
+            self._menu_press = (x, y)
+        elif kind == "pointer_up" and event.button == 2 and self._menu_press is not None:
+            dx, dy = x - self._menu_press[0], y - self._menu_press[1]
+            self._menu_press = None
+            if dx * dx + dy * dy <= CLICK_SLOP_PX * CLICK_SLOP_PX and not self._in_cube(x, y):
+                self._right_click(x, y)
         elif kind == "pointer_move" and self.on_hover is not None and not event.buttons:
             now = time.perf_counter()
             if now - self._last_hover >= HOVER_INTERVAL_S:
@@ -2088,6 +2185,24 @@ class Viewport:
                 self.on_hover(body_id)
                 if self.on_hover_face is not None:
                     self.on_hover_face(body_id, face)
+
+    def _right_click(self, x: float, y: float) -> None:
+        """Report what is under a right click (``on_menu``).
+
+        A click on the handles counts as one on the part they belong to, because they
+        are drawn over it.
+        """
+        if self.on_menu is None:
+            return
+        if self._gizmo_shown and self._handle_ids:
+            info = self._renderer.get_pick_info((x, y))
+            if self._part_of_gizmo(info.get("world_object")):
+                self.on_menu(self._handle_ids[-1], None, x, y)
+                return
+        name, _face = self._pick_raw(x, y)
+        if name is not None and name.startswith(PLATE_PREFIX) and self.on_pick_plate is not None:
+            self.on_pick_plate(int(name.removeprefix(PLATE_PREFIX)))
+        self.on_menu(*self.pick(x, y), x, y)
 
     def _draw(self) -> None:
         now = time.perf_counter()

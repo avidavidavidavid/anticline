@@ -55,6 +55,7 @@ from anticline.slicing import waves
 from anticline.slicing.anchor_clip import anchor_coverage, anchor_outline
 from anticline.slicing.blend import CURVED_REFINE_MM, BlendError, anchor_range, is_single_plane
 from anticline.slicing.brim import brim_lines
+from anticline.slicing.cubic import cubic_paths
 from anticline.slicing.extension import Extension, extend_anchor
 from anticline.slicing.field import Layer, LayerField, LayerSurface, PlanarField
 from anticline.slicing.geometry import GeometryError, Region, Solid
@@ -165,7 +166,7 @@ class SliceSettings:
     chord_length_mm: float = 1.0
     skin_direction: str = "contour"
     sparse_infill_density_pct: float = 100.0
-    sparse_infill_pattern: str = "grid"
+    sparse_infill_pattern: str = "cubic"
     top_shell_layers: int = 5
     bottom_shell_layers: int = 3
     sparse_infill_speed_mm_s: float = 270.0
@@ -1302,11 +1303,19 @@ def _plan_job(
 
 
 def _height_function(layer: Layer) -> Callable[[NDArray[np.float64]], NDArray[np.float64]]:
-    """The layer's top height at points (n, 2): flat, or its curved surface (gyroid)."""
-    if layer.surface is not None:
-        return layer.surface.z
-    top = layer.top_z
-    return lambda xy: np.full(len(xy), top)
+    """The layer's top height at points (n, 2): ``_FlatHeight``, or its curved surface."""
+    return _FlatHeight(layer.top_z) if layer.surface is None else layer.surface.z
+
+
+@dataclass(frozen=True, slots=True)
+class _FlatHeight:
+    """The height function of a flat layer; ``z`` lets infill take the exact, faster way."""
+
+    z: float
+
+    def __call__(self, xy: NDArray[np.float64]) -> NDArray[np.float64]:
+        """``z`` at each of the points (n, 2)."""
+        return np.full(len(xy), self.z)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1902,8 +1911,11 @@ def _sparse_lines(
     index: int,
     z_of: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None,
 ) -> list[NDArray[np.float64]]:
-    """Sparse infill polylines for one area: gyroid (at the layer's height) or lines."""
+    """Sparse infill polylines for one area: cut at the layer's height, or plain lines."""
     density = density_pct / 100.0
+    if pattern == "cubic" and z_of is not None:
+        height = z_of.z if isinstance(z_of, _FlatHeight) else z_of
+        return cubic_paths(area, width_mm=width, density=density, angle_rad=angle, height=height)
     if pattern == "gyroid" and z_of is not None:
         return gyroid_paths(area, width_mm=width, density=density, z_of=z_of)
     segments = sparse_fill(
@@ -1934,9 +1946,9 @@ def _fills(
 
     All solid without ``shells``. With them: sparse infill first, then internal
     bridge (solid over sparse, slower; ADR-0012), solid infill, bottom surface and
-    top surface last (so the visible top is laid down over finished infill). Gyroid
-    sparse infill is cut at the layer's own height
-    (``z_of``), so it stays continuous through curved layers. Inside each modifier
+    top surface last (so the visible top is laid down over finished infill). Cubic and
+    gyroid sparse infill are cut at the layer's own height
+    (``z_of``), so they stay continuous through curved layers. Inside each modifier
     area the sparse infill uses that modifier's density and pattern (the first
     listed wins where they overlap); at a plate density of 100 % the rest of the
     sparse area is printed solid, as without modifiers.

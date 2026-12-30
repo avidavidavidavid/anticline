@@ -295,7 +295,8 @@ def test_the_infill_row_is_hidden_unless_the_role_is_modifier(qtbot: QtBot, role
 
 @pytest.mark.gui
 @pytest.mark.parametrize(
-    ("density", "pattern"), [(60.0, "gyroid"), (0.0, "rectilinear"), (100.0, "grid")]
+    ("density", "pattern"),
+    [(60.0, "gyroid"), (0.0, "rectilinear"), (100.0, "grid"), (40.0, "cubic")],
 )
 def test_show_body_sets_density_and_pattern_without_emitting(
     qtbot: QtBot, density: float, pattern: str
@@ -311,11 +312,11 @@ def test_show_body_sets_density_and_pattern_without_emitting(
 
 
 @pytest.mark.gui
-def test_the_pattern_dropdown_offers_the_three_patterns(qtbot: QtBot) -> None:
+def test_the_pattern_dropdown_offers_every_pattern(qtbot: QtBot) -> None:
     view = PlacementView()
     qtbot.addWidget(view)
     values = [view.pattern_combo.itemData(i) for i in range(view.pattern_combo.count())]
-    assert values == ["grid", "rectilinear", "gyroid"]
+    assert values == ["cubic", "grid", "rectilinear", "gyroid"]
 
 
 @pytest.mark.gui

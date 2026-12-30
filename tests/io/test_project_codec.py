@@ -406,7 +406,14 @@ def _edit_project_json(path: Path, target: Path, edit: Callable[[dict[str, Any]]
 
 @pytest.mark.parametrize(
     ("density", "pattern"),
-    [(60.0, "gyroid"), (0.0, "grid"), (100.0, "rectilinear"), (37.5, None), (None, "gyroid")],
+    [
+        (60.0, "gyroid"),
+        (60.0, "cubic"),
+        (0.0, "grid"),
+        (100.0, "rectilinear"),
+        (37.5, None),
+        (None, "gyroid"),
+    ],
 )
 def test_modifier_infill_round_trips(
     tmp_path: Path, density: float | None, pattern: str | None

@@ -128,7 +128,7 @@ class Body:
         infill_density_pct: For a modifier (S19): the sparse infill density inside
             it, percent, or None to keep the plate's setting.
         infill_pattern: For a modifier: the sparse infill pattern inside it
-            ("grid", "rectilinear", "gyroid"), or None to keep the plate's setting.
+            ("cubic", "grid", "rectilinear", "gyroid"), or None to keep the plate's setting.
         wall_loops: For a modifier: the wall count inside it, or None to keep the
             plate's. Extra (or missing) inner walls run only inside it, with no wall
             along its edge (owner, 2026-12-06: seamless, unlike Orca/Bambu).
