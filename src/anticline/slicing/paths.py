@@ -15,7 +15,7 @@ Context:
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -555,38 +555,78 @@ def gyroid_paths(
     Algorithm:
         The gyroid sin X cos Y + sin Y cos Z + sin Z cos X = 0, with X = 2πx/P
         (likewise Y, Z) and period P = ``GYROID_LENGTH_PER_AREA`` · w / density, is
-        sampled on a grid over the region (cells of ``GYROID_CELL_SHARE`` · w) at
-        the layer's height, and its zero lines are traced cell by cell (marching
-        squares; saddles split by the cell centre's sign). Pieces whose middle lies
-        outside the region are dropped. The rest are joined at shared cell edges
-        into polylines.
-
-    Complexity:
-        O(cells) vectorized; the joining walks each piece once.
+        evaluated at the layer's height, and its ``zero_lines`` are traced on cells of
+        ``GYROID_CELL_SHARE`` · w.
     """
     if density <= 0.0 or region.is_empty:
         return []
-    density = min(density, 1.0)
-    period = GYROID_LENGTH_PER_AREA * width_mm / density
+    a = 2.0 * math.pi / (GYROID_LENGTH_PER_AREA * width_mm / min(density, 1.0))
+
+    def field(nodes: NDArray[np.float64]) -> list[NDArray[np.float64]]:
+        return [_gyroid(a * nodes[:, 0], a * nodes[:, 1], a * finite_heights(z_of(nodes)))]
+
+    return zero_lines(region, cell_mm=GYROID_CELL_SHARE * width_mm, fields=field)
+
+
+def finite_heights(z: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Heights with those that aren't known replaced by the mean of the rest (0 if none is).
+
+    A curved layer has no height outside its own surface, but the sampling grid of
+    ``zero_lines`` reaches a little past the area. Lines there are dropped anyway.
+    """
+    z = np.asarray(z, dtype=np.float64)
+    known = np.isfinite(z)
+    filled: NDArray[np.float64] = np.where(known, z, float(z[known].mean()) if known.any() else 0.0)
+    return filled
+
+
+def zero_lines(
+    region: Region,
+    *,
+    cell_mm: float,
+    fields: Callable[[NDArray[np.float64]], Sequence[NDArray[np.float64]]],
+) -> list[NDArray[np.float64]]:
+    """The lines inside ``region`` on which a function is zero, as polylines float64 (k, 2).
+
+    Context:
+        How infill that is defined in 3D (gyroid, cubic) is drawn on a layer: the
+        function is evaluated at the layer's own height, flat or curved, so the
+        pattern goes on without a jump from one layer to the next.
+
+    Args:
+        region: Where lines may run.
+        cell_mm: Size of the sampling grid's cells, mm. Two lines closer than that
+            are not told apart.
+        fields: Values at points (n, 2) -> one array (n,) per function. Several
+            functions share the grid, but their lines are traced separately, so
+            they may cross.
+
+    Algorithm:
+        Marching squares on a grid over the region (saddles split by the sign at the
+        cell's centre). Pieces whose middle lies outside the region are dropped, so
+        a line can end up to half a cell past the edge. The rest are joined at
+        shared cell edges into polylines.
+
+    Complexity:
+        O(cells) per function, vectorized; the joining walks each piece once.
+    """
     polygons = region.polygons()
+    if not polygons:
+        return []
     corners = np.concatenate(polygons)
     lo, hi = corners.min(axis=0), corners.max(axis=0)
-    cell = GYROID_CELL_SHARE * width_mm
-    nx = max(2, int(np.ceil((hi[0] - lo[0]) / cell)) + 1)
-    ny = max(2, int(np.ceil((hi[1] - lo[1]) / cell)) + 1)
-    xs = lo[0] + cell * np.arange(nx)
-    ys = lo[1] + cell * np.arange(ny)
+    nx = max(2, int(np.ceil((hi[0] - lo[0]) / cell_mm)) + 1)
+    ny = max(2, int(np.ceil((hi[1] - lo[1]) / cell_mm)) + 1)
+    xs = lo[0] + cell_mm * np.arange(nx)
+    ys = lo[1] + cell_mm * np.arange(ny)
     gx, gy = np.meshgrid(xs, ys)  # (ny, nx)
-    nodes = np.column_stack([gx.ravel(), gy.ravel()])
-    z = np.asarray(z_of(nodes), dtype=np.float64)
-    z = np.where(np.isfinite(z), z, float(np.nanmean(z)) if np.isfinite(z).any() else 0.0)
-    a = 2.0 * math.pi / period
-    f = _gyroid(a * nodes[:, 0], a * nodes[:, 1], a * z).reshape(ny, nx)
-    segments, ends = _march(f, xs, ys)
-    if len(segments) == 0:
-        return []
-    keep = _points_in(segments.mean(axis=1), polygons)
-    return _chain(segments[keep], ends[keep])
+    lines: list[NDArray[np.float64]] = []
+    for values in fields(np.column_stack([gx.ravel(), gy.ravel()])):
+        segments, ends = _march(values.reshape(ny, nx), xs, ys)
+        if len(segments):
+            keep = _points_in(segments.mean(axis=1), polygons)
+            lines += _chain(segments[keep], ends[keep])
+    return lines
 
 
 def _gyroid(
