@@ -839,13 +839,19 @@ def _classify(members: list[_Job], own: list[bool], settings: SliceSettings) -> 
         job.shells = (solid, top, bottom, bridge)
 
 
+SHELL_ROUNDING_MM: Final = 1e-3
+"""A top shell this much too thin is thick enough. Solids keep their corners in single
+precision, so a part 34.6 mm high can end at 34.599998 and five layers of 0.2 mm add up to
+0.99999996: without this, such a part got a sixth solid layer (2026-12-30, test B1)."""
+
+
 def _top_shell_count(members: list[_Job], i: int, settings: SliceSettings) -> int:
     """How many layers above layer ``i`` form its top shell (C of ADR-0012).
 
     ``top_shell_layers``, plus more while those layers together are thinner than
-    ``top_shell_thickness_mm`` (each counted at its largest gap), up to the series'
-    end. Zero top shell layers means no top shell, whatever the thickness (as in
-    Bambu Studio).
+    ``top_shell_thickness_mm`` (each counted at its largest gap, and up to
+    ``SHELL_ROUNDING_MM`` forgiven), up to the series' end. Zero top shell layers means
+    no top shell, whatever the thickness (as in Bambu Studio).
     """
     count = settings.top_shell_layers
     if count == 0 or settings.top_shell_thickness_mm <= 0.0:
@@ -854,7 +860,8 @@ def _top_shell_count(members: list[_Job], i: int, settings: SliceSettings) -> in
     def thickness(n: int) -> float:
         return sum(m.layer.thickness for m in members[i + 1 : i + 1 + n])
 
-    while thickness(count) < settings.top_shell_thickness_mm - 1e-9 and i + count < len(members):
+    enough = settings.top_shell_thickness_mm - SHELL_ROUNDING_MM
+    while thickness(count) < enough and i + count < len(members):
         count += 1
     return count
 
