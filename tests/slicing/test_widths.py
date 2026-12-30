@@ -153,17 +153,18 @@ def test_the_volume_equals_the_one_with_all_the_corners_of_split_even(
 
 @settings(deadline=None)
 @given(points=line_st, seed=st.integers(0, 1000))
-def test_with_changing_heights_the_volume_is_the_same_to_within_a_percent(
+def test_with_changing_heights_the_volume_is_the_same_to_within_three_percent(
     points: F64, seed: int
 ) -> None:
     """Not exact: with a height that changes, the area is a product of two straight changes,
-    which a dropped corner replaces by a straight one (about 0.2 % at most here)."""
+    which a dropped corner replaces by a straight one. That is off by about a sixth of the
+    two relative changes multiplied: here 0.3 x 0.4 / 6 = 2 %."""
     field = noisy_field(seed, 0.15)
     heights = np.linspace(0.16, 0.24, len(points))
     many, high, width = vary_width(points, heights, WIDTH, field)
     full, full_high, _old = split_even(points, heights)
     expected = volume(full, full_high, WIDTH * field.at(full))
-    assert volume(many, high, width) == pytest.approx(expected, rel=1e-2, abs=1e-6)
+    assert volume(many, high, width) == pytest.approx(expected, rel=3e-2, abs=1e-6)
 
 
 def test_a_width_that_changes_keeps_the_corners_it_needs() -> None:

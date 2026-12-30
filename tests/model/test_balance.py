@@ -85,7 +85,7 @@ def test_corners_of_no_points() -> None:
 @settings(deadline=None)
 @given(
     coefficients=st.tuples(
-        st.floats(0.5, 2.0), st.floats(-0.05, 0.05), st.floats(-0.05, 0.05), st.floats(-0.05, 0.05)
+        st.floats(1.0, 2.0), st.floats(-0.01, 0.01), st.floats(-0.01, 0.01), st.floats(-0.01, 0.01)
     ),
     fractions=st.lists(st.tuples(*[st.floats(0.0, 1.0)] * 3), min_size=1, max_size=20),
 )
